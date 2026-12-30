@@ -249,7 +249,6 @@ public final class LauncherSettingsActivity extends ActivityTransitions.Page {
     }
 
     private void changed(String key, int value) {
-        ProductEvents.send(this, "setting_change", "key", key, "value", value);
         // Home checks this even when the remote's Home button cancels the activity result.
         setResult(RESULT_OK);
         choices.edit().putLong(Config.SETTINGS_REVISION_KEY,

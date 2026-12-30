@@ -537,7 +537,6 @@ final class HomeContentController {
     }
     private void openContent(Intent intent,String id,String activityName,String actionId,HomeContentRegistry.Extension e,HomeContentModel model){
         returnFocus.prepare(key,e.identity(),id,activityName,actionId);
-        ProductEvents.send(activity,"home_content_open","template",model.template);
         ComponentName component = intent.getComponent();
         if (component != null && ShareCodeActivity.class.getName().equals(component.getClassName())) {
             QuickSettingsGlass.rememberUnderlay(activity, ShareCodeActivity.class);
@@ -588,7 +587,6 @@ final class HomeContentController {
         if(outgoing!=null){outgoing.animate().cancel();content.removeView(outgoing);outgoing=null;}
         View previousPane=pane;
         boolean refreshing=previousPane!=null;
-        if(!refreshing)ProductEvents.send(activity,"home_content_show","template",model.template);
         boolean channels=HomeContentModel.CHANNEL_PREVIEW.equals(model.template);
         if(channelPreview!=null){channelPreview.release();channelPreview=null;}
         movesDown.clear();topEdge.clear();topReturn=null;

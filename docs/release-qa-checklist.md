@@ -217,13 +217,13 @@
 |---|---|---|---|---|---|
 | TC-REL-001 | P0 | 版本号与干净工作区 | 准备发版的 `main` 分支 | 1. 核对 `launcher/app/build.gradle` 中 `versionCode` 递增、`versionName` 与 Tag 一致；<br>2. 执行 `git status --short`。 | 工作区为空，版本号正确。 |
 | TC-REL-002 | P0 | 全量自动化检查 | 本地 JDK 17 + Python 3.12 | 1. `./launcher/gradlew -p launcher --offline --no-daemon testReleaseUnitTest lintRelease assembleRelease`；<br>2. `python3 tools/check_repository.py && python3 tools/check_branding.py`；<br>3. `python3 -m unittest discover -s server/wallpaper -p 'test_*.py'` 及 `tools`。 | 单测 100% 通过、Lint 0 Error、仓库与工具测试全绿、GitHub Actions CI 全绿。 |
-| TC-REL-003 | P0 | 证书/友盟 Key 核验 | 刚构建的正式 Release APK | 1. `apksigner verify --print-certs` 核对指纹；<br>2. `./launcher/gradlew -p launcher releaseUmengAppKeySha256`。 | 证书 SHA-256 为 `8D:5B:53:78:…:2D:99:7F`（v1+v2 有效）；友盟 Key 哈希一致；`API_BASE_URL` 非空。 |
-| TC-REL-004 | P0 | 多渠道包防串渠核验 | 构建 `homepage`、`EmotnStore` 及定向渠道包 | 1. 逐包导出到独立目录，检查 `UMENG_CHANNEL`、证书指纹与文件大小。 | 每个渠道包 `UMENG_CHANNEL` 与文件名 100% 匹配，无误删、无串渠。 |
+| TC-REL-003 | P0 | 证书核验 | 刚构建的正式 Release APK | 1. `apksigner verify --print-certs` 核对指纹。 | 证书 SHA-256 为 `8D:5B:53:78:…:2D:99:7F`（v1+v2 有效）；`API_BASE_URL` 非空。 |
+| TC-REL-004 | P0 | 多渠道包核验 | 构建 `homepage`、`EmotnStore` 及定向渠道包 | 1. 逐包导出到独立目录，检查证书指纹与文件大小。 | 每个渠道包证书指纹一致，无误删、无串包。 |
 | TC-REL-005 | P1 | 更新日志解析与 64 KiB 上限 | 准备含 `## English summary` 的 Release Markdown | 1. 试跑 `publish_tv_release.py --prepare-only --release-notes-md <file>`。 | 中英文正文解析准确、无多余元信息，主备清单各 ≤ 65,536 字节。 |
 | TC-REL-006 | P0 | 线上主接口多版本 UA 分发核验 | 刚发布上线 10 分钟内 | 1. 分别用 `GenTV/<上一版>`、`GenTV/3.7.27`、`GenTV/3.6.0` 请求 `https://api.gentv.app/tv/update?platform=tv`。 | 上一版返回新版 + `minSdk=17` + 正确 `releaseNotes`；`3.7.27` 返回 `minSdk=24`；`3.6.x` 仍走 `3.6.1` 兼容通道。 |
 | TC-REL-007 | P0 | GitHub 备用清单与多源 APK 摘要一致 | 发布上线后 | 1. 检查 `update-manifest/config.json`（`minSdk ≥ 24`）；<br>2. 分别回下载 GitHub Release、主站、官网 `homepage/latest.apk`、`emotnstore/latest.apk` 算 `shasum -a 256`。 | 全部下载返回 `200`（严防 nginx 404），SHA-256 与清单逐字一致，证书一致。 |
 | TC-REL-008 | P0 | 线上真实自更新闭环（必测 1 台） | 1 台装有上一正式版的真机 | 1. 不改 hosts，直接走线上正式接口完成「检测 → 下载 → 校验 → 覆盖安装 → 新版启动」。 | 全程一次走通，无报错。 |
-| TC-REL-009 | P1 | 短码、扩展目录与友盟后台核对 | 上线后 30 分钟内 | 1. 核对 Downloader 短码 `5293728` 跳转最新官网包；<br>2. 请求 `/tv/extensions` 核对条目与截图（若上线了插件确认已合入 `main`）；<br>3. 查看友盟后台。 | 短码与扩展目录正常；友盟出现新版本启动数据，崩溃率无异常尖峰。 |
+| TC-REL-009 | P1 | 短码与扩展目录核对 | 上线后 30 分钟内 | 1. 核对 Downloader 短码 `5293728` 跳转最新官网包；<br>2. 请求 `/tv/extensions` 核对条目与截图（若上线了插件确认已合入 `main`）。 | 短码与扩展目录正常。 |
 | TC-REL-010 | P0 | 回滚预案就绪确认 | 发布完成时 | 1. 确认服务器上已留存 `/var/lib/gentv-tv/update.json.bak-v<上一版>` 与旧版 APK 文件。 | 线上若出现 P0 异常可在 1 分钟内回切旧清单或用 `update-hold.json` 暂停受影响版本推送。 |
 
 ---

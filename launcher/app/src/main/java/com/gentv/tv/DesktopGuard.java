@@ -284,9 +284,7 @@ final class DesktopGuard {
         }
         if (targets.isLimited(component)) {
             if (!patience.allows(now)) {
-                if (patience.consumeExhaustedReport()) {
-                    ProductEvents.send(context, "desktop_guard", "action", "patience_stop");
-                }
+                patience.consumeExhaustedReport();
                 return false;
             }
             patience.returned();
@@ -330,14 +328,10 @@ final class DesktopGuard {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             if (enabled(context)) {
                 noteReturnDispatched("boot_home");
-                ProductEvents.send(context, "desktop_guard", "action", "boot_home", "result", "requested");
             }
             android.util.Log.i("GenTV.Guard", "Opened Home after boot");
             return true;
         } catch (RuntimeException refused) {
-            if (enabled(context)) {
-                ProductEvents.send(context, "desktop_guard", "action", "boot_home", "result", "fail");
-            }
             android.util.Log.w("GenTV.Guard", "Home after boot was refused");
             return false;
         }
@@ -345,12 +339,7 @@ final class DesktopGuard {
 
     static void homeVisible(Context context, boolean visible) {
         if (!enabled(context)) return;
-        if (visible) {
-            String verifiedSource = pendingReturn.consume(SystemClock.elapsedRealtime());
-            if (verifiedSource != null) {
-                ProductEvents.send(context, "desktop_guard", "action", "return_verified", "source", verifiedSource);
-            }
-        }
+        if (visible) pendingReturn.consume(SystemClock.elapsedRealtime());
         SharedPreferences.Editor change = prefs(context).edit().putBoolean("home_visible", visible)
                 .putString("visible_boot", boot(context)).putLong("visible_at", SystemClock.elapsedRealtime());
         // A fulfilled request must not reopen Home after the user has subsequently entered another app.
@@ -379,9 +368,7 @@ final class DesktopGuard {
                 service.startActivity(new Intent(service, MainActivity.class).setAction(HomeKeyService.ACTION_RETURN_HOME)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP));
                 noteReturnDispatched("recover_home");
-                ProductEvents.send(service, "desktop_guard", "action", "recover_home", "result", "requested");
             } catch (RuntimeException unavailable) {
-                ProductEvents.send(service, "desktop_guard", "action", "recover_home", "result", "fail");
                 android.util.Log.w("GenTV.Guard", "Home recovery was refused");
             }
         }

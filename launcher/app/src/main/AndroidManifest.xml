@@ -2,15 +2,16 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- U-APM's AAR says minSdk 21; UmengMetrics turns every collector off below Android 5.0. -->
-    <uses-sdk tools:overrideLibrary="com.umeng.umcrash" />
-
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.hardware.wifi" android:required="false" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
 
-    <!-- GenTV HTTPS wallpaper, optional statistics and user-confirmed updates. -->
+    <!-- Block any transitive advertising-ID permission; GenTV does not read or send an advertising ID. -->
+    <uses-permission android:name="com.google.android.gms.permission.AD_ID" tools:node="remove" />
+    <uses-permission android:name="freemme.permission.msa" tools:node="remove" />
+
+    <!-- GenTV HTTPS wallpaper and user-confirmed updates. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Uninstall in the tile menu opens the system confirmation (Android 9+ requires this to start it). -->
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
@@ -208,7 +209,7 @@
     <uses-permission android:name="${applicationId}.permission.GUARD_HOME_BROADCAST" />
 
     <application
-        android:name=".TvMetrics"
+        android:name=".GenTVApp"
         android:networkSecurityConfig="@xml/network_security_config"
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
@@ -218,15 +219,9 @@
         android:allowBackup="false"
         android:localeConfig="@xml/locales_config">
 
-        <!-- U-APM memory-leak monitor runs in its own :u_heap process; GenTV leaves that collector off. -->
-        <service
-            android:name="com.efs.sdk.memleaksdk.monitor.UMonitorService"
-            tools:node="remove" />
-
         <!-- Landscape TV design canvas, independent of the firmware's reported DPI. -->
         <meta-data android:name="design_width_in_dp" android:value="1280" />
         <meta-data android:name="design_height_in_dp" android:value="720" />
-        <meta-data android:name="UMENG_CHANNEL" android:value="${gentvChannel}" />
 
         <activity android:name=".ChildChallengeActivity"
             android:exported="false"
@@ -475,7 +470,7 @@
             android:directBootAware="true" android:enabled="@bool/boot_thaw" tools:targetApi="24">
             <intent-filter><action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" /></intent-filter>
         </receiver>
-        <!-- TvMetrics initializes AutoSize in Application.onCreate. The library provider can be installed
+        <!-- GenTVApp initializes AutoSize in Application.onCreate. The library provider can be installed
              later by Android on this TV and calls init a second time, crashing the cold-start process. -->
         <provider android:name="me.jessyan.autosize.InitProvider" tools:node="remove" />
     </application>

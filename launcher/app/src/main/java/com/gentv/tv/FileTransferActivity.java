@@ -104,9 +104,6 @@ public final class FileTransferActivity extends ActivityTransitions.Page {
                 });
                 return;
             }
-            ProductEvents.send(context, "file_transfer", "step", "install", "result",
-                    result == PackageInstaller.STATUS_SUCCESS ? "ok" : result == PackageInstaller.STATUS_FAILURE_ABORTED ? "cancelled" : "fail",
-                    "status", Math.max(0, result));
             if (ApkInstaller.retryOnScreen(result)) {
                 installHandoff.whenResumed(FileTransferActivity.this::installOnScreen);
                 return;
@@ -522,8 +519,6 @@ public final class FileTransferActivity extends ActivityTransitions.Page {
                         });
                     }
                     @Override public void received(File file) {
-                        ProductEvents.send(FileTransferActivity.this, "file_transfer", "step", "receive", "result", "ok",
-                                "kind", fileKind(file.getName()), "size_mb", ProductEvents.mib(file.length()));
                         main.post(() -> {
                             if (!current(request)) return;
                             showStatus(getString(R.string.file_transfer_received, file.getName()), DONE, false);
@@ -535,8 +530,6 @@ public final class FileTransferActivity extends ActivityTransitions.Page {
                         });
                     }
                     @Override public void failed(String name, String reason) {
-                        ProductEvents.send(FileTransferActivity.this, "file_transfer", "step", "receive", "result", "interrupted",
-                                "kind", fileKind(name == null ? "" : name));
                         main.post(() -> { if (current(request)) showStatus(getString(R.string.file_transfer_interrupted), ALERT, false); });
                     }
                 });
@@ -557,7 +550,6 @@ public final class FileTransferActivity extends ActivityTransitions.Page {
                 });
             } catch (Exception | OutOfMemoryError failure) {
                 if (candidate != null) candidate.close();
-                ProductEvents.send(FileTransferActivity.this, "file_transfer", "step", "start", "result", "unavailable");
                 main.post(() -> { if (current(request)) showStatus(getString(R.string.file_transfer_unavailable), ALERT, false); });
             }
         });
@@ -767,7 +759,6 @@ public final class FileTransferActivity extends ActivityTransitions.Page {
         String extension = extension(name);
         boolean apk = extension.equals("apk");
         closeInstallSession();
-        ProductEvents.send(this, "file_transfer", "step", "open", "kind", fileKind(name));
         if (apk && ApkInstaller.askPermission(this, "file_transfer")) {
             Toast.makeText(this, R.string.file_transfer_install_permission, Toast.LENGTH_LONG).show();
             return;

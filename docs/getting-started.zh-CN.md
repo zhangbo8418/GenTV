@@ -100,7 +100,7 @@ JAVA_HOME="$GENTV_HOME_JAVA_HOME" ./launcher/gradlew -p launcher --no-daemon tes
 
 输出：`phone/app/build/outputs/apk/debug/app-debug.apk`，包名 `com.gentv.mobile.debug`。没有私有签名配置时，内嵌的电视版 APK 使用调试签名。不同开发机的 Android Debug 证书可能不同。Debug 电视版不能覆盖签名不同的正式版。
 
-源码构建默认关闭在线更新、在线壁纸、反馈和统计，除非明确配置了 API 地址。电视桌面本身的使用和手机到电视的 ADB 操作都不需要 GenTV 服务。自建服务需要可信的 HTTPS 地址、发布清单、APK 托管，以及你想提供的壁纸素材，见[服务端说明](../server/wallpaper/README.md)。正式签名是单独的[发布流程](release.md)。
+源码构建默认关闭在线更新、在线壁纸和反馈，除非明确配置了 API 地址。电视桌面本身的使用和手机到电视的 ADB 操作都不需要 GenTV 服务。自建服务需要可信的 HTTPS 地址、发布清单、APK 托管，以及你想提供的壁纸素材，见[服务端说明](../server/wallpaper/README.md)。正式签名是单独的[发布流程](release.md)。
 
 <a id="install-the-tv-app-from-a-usb-drive"></a>
 

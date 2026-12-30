@@ -36,7 +36,6 @@ final class DesktopGuardDialog extends TvDialog {
     private Dialog setupHelp;
     private HomeKeyLocalAdb.Task setupTask;
     private HomeGuardConflict.Candidate conflictCandidate;
-    private DesktopGuardState.Step pendingSetupStep;
     private boolean windowFocused, openingHome, openReported;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private static final long STATUS_TIMEOUT_MS = 2500;
@@ -47,7 +46,6 @@ final class DesktopGuardDialog extends TvDialog {
     private Runnable statusTimeout;
     private Snapshot shown;
     private boolean controlsReady, focusSetupOnRefresh;
-    private DesktopGuardState.Step returnedSetupStep;
     private boolean checking, needsRefresh, recoverOnRefresh, closed;
     private final Runnable update = this::refresh;
 
@@ -186,11 +184,6 @@ final class DesktopGuardDialog extends TvDialog {
             focusSetupOnRefresh = false;
             if (revival.row.isEnabled()) revival.row.requestFocus();
         }
-        if (returnedSetupStep != null) {
-            ProductEvents.send(host, "desktop_guard", "action", "setup", "step", DesktopGuardState.stepKey(returnedSetupStep),
-                    "result", fresh.granted(returnedSetupStep) ? "ok" : "not_granted");
-            returnedSetupStep = null;
-        }
         if (recover) sheet.postOnAnimation(() -> sheet.post(() -> {
             if (!closed && isShowing() && !host.isFinishing() && !host.isDestroyed()) DesktopGuard.requestRecovery(host);
         }));
@@ -266,10 +259,6 @@ final class DesktopGuardDialog extends TvDialog {
         List<HomeGuardConflict.Candidate> conflicts = snapshot.conflicts;
         if (!openReported) {
             openReported = true;
-            ProductEvents.send(host, "desktop_guard", "action", "dialog_open",
-                    "status", DesktopGuardState.statusKey(state, needUsage),
-                    "default_home", defaultHome ? 1 : 0,
-                    "conflicts", HomeGuardConflict.distinctPackageCount(conflicts));
         }
         showActions(enabled ? conflicts : Collections.emptyList(), (enabled && recoverySupported) || legacySetup);
     }
@@ -332,13 +321,13 @@ final class DesktopGuardDialog extends TvDialog {
         DesktopGuardState.Step step = shown.nextStep(Build.VERSION.SDK_INT >= 18);
         if (Build.VERSION.SDK_INT < 18) {
             if (step == DesktopGuardState.Step.ACCESSIBILITY) {
-                openSetupPage(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), DesktopGuardState.Step.ACCESSIBILITY);
+                openSetupPage(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
             }
             refresh();
             return;
         }
         if (step == DesktopGuardState.Step.ACCESSIBILITY || step == DesktopGuardState.Step.REPAIR) {
-            beginLocalAdb(step);
+            beginLocalAdb();
             return;
         }
         if (step == DesktopGuardState.Step.NONE || step == DesktopGuardState.Step.CONNECTION) {
@@ -353,7 +342,7 @@ final class DesktopGuardDialog extends TvDialog {
                 () -> {
                     setupHelp = null;
                     openSetupPage(new Intent(step == DesktopGuardState.Step.USAGE
-                            ? SystemSettings.USAGE_ACCESS : SystemSettings.NOTIFICATION_ACCESS), step);
+                            ? SystemSettings.USAGE_ACCESS : SystemSettings.NOTIFICATION_ACCESS));
                 }, android.R.string.cancel, null);
         setupHelp = sheet;
         sheet.setOnDismissListener(ignored -> {
@@ -363,11 +352,9 @@ final class DesktopGuardDialog extends TvDialog {
         sheet.show();
     }
 
-    private void beginLocalAdb(DesktopGuardState.Step step) {
+    private void beginLocalAdb() {
         final android.content.Context app = host.getApplicationContext();
-        final String stepKey = DesktopGuardState.stepKey(step);
         final boolean[] settled = {false};
-        ProductEvents.send(app, "desktop_guard", "action", "setup", "step", stepKey, "result", "start");
         Dialog progress = GlassInfoDialog.createWaiting(host, R.string.watchdog_local_title,
                 text(R.string.watchdog_local_waiting), R.string.watchdog_back);
         setupHelp = progress;
@@ -377,7 +364,6 @@ final class DesktopGuardDialog extends TvDialog {
                 if (setupTask != null) { setupTask.cancel(); setupTask = null; }
                 if (!settled[0]) {
                     settled[0] = true;
-                    ProductEvents.send(app, "desktop_guard", "action", "setup", "step", stepKey, "result", "cancelled");
                 }
             }
             if (isShowing()) revival.row.requestFocus();
@@ -387,8 +373,6 @@ final class DesktopGuardDialog extends TvDialog {
             setupTask = null;
             if (!settled[0]) {
                 settled[0] = true;
-                ProductEvents.send(app, "desktop_guard", "action", "setup",
-                        "step", stepKey, "result", DesktopGuardState.adbResultKey(result));
             }
             if (setupHelp != progress) return;
             setupHelp = null;
@@ -410,8 +394,7 @@ final class DesktopGuardDialog extends TvDialog {
                     () -> {
                         setupHelp = null;
                         if (needsRepair) guideSetup();
-                        else openSetupPage(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
-                                DesktopGuardState.Step.ACCESSIBILITY);
+                        else openSetupPage(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
                     },
                     android.R.string.cancel, null);
             setupHelp = fallback;
@@ -420,15 +403,8 @@ final class DesktopGuardDialog extends TvDialog {
         });
     }
 
-    private void openSetupPage(Intent intent, DesktopGuardState.Step step) {
-        String stepKey = DesktopGuardState.stepKey(step);
-        ProductEvents.send(host, "desktop_guard", "action", "setup", "step", stepKey, "result", "start");
-        if (openPage.test(intent)) {
-            pendingSetupStep = step;
-        } else {
-            pendingSetupStep = null;
-            ProductEvents.send(host, "desktop_guard", "action", "setup", "step", stepKey, "result", "unavailable");
-        }
+    private void openSetupPage(Intent intent) {
+        openPage.test(intent);
     }
 
     private void resolveHomeConflict() {
@@ -453,15 +429,12 @@ final class DesktopGuardDialog extends TvDialog {
             return;
         }
         final Context app = host.getApplicationContext();
-        ProductEvents.send(app, "desktop_guard", "action", "conflict", "result", "start");
         Dialog progress = GlassInfoDialog.createWaiting(host,
                 R.string.watchdog_conflict_title, text(R.string.watchdog_conflict_waiting), R.string.watchdog_back);
         progress.setCancelable(false);
         setupHelp = progress;
         progress.show();
         HomeGuardConflict.disable(host, candidate, result -> {
-            ProductEvents.send(app, "desktop_guard", "action", "conflict",
-                    "result", DesktopGuardState.conflictResultKey(result));
             if (setupHelp == progress) {
                 setupHelp = null;
                 progress.dismiss();
@@ -494,8 +467,6 @@ final class DesktopGuardDialog extends TvDialog {
 
     void onPageReturned() {
         showPending();
-        if (pendingSetupStep != null) returnedSetupStep = pendingSetupStep;
-        pendingSetupStep = null;
         refreshAfterChange(true);
         boolean fromHome = openingHome;
         openingHome = false;
@@ -547,7 +518,6 @@ final class DesktopGuardDialog extends TvDialog {
                 return;
             }
             DesktopGuard.setEnabled(host, checked);
-            ProductEvents.send(host, "desktop_guard", "action", checked ? "enable" : "disable");
             refreshAfterChange(false);
         });
         row.setOnClickListener(v -> {

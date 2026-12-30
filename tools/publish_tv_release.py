@@ -5,9 +5,9 @@ Usage:
   ANDROID_HOME=... GENTV_API_BASE_URL=https://your-api/tv/ python3 tools/publish_tv_release.py --host admin@host
 
 Default channels built and verified with the formal production signing key:
-  1. GitHub     (UMENG_CHANNEL=GenTV_TV)   -> GitHub Releases + update-manifest/config.json + <api_base_url>releases/
-  2. Homepage   (UMENG_CHANNEL=homepage)   -> <api_base_url>homepage/   (gentv-tv-<ver>.apk, latest.apk, latest.json)
-  3. EmotnStore (UMENG_CHANNEL=EmotnStore) -> <api_base_url>emotnstore/ (gentv-tv-<ver>.apk, latest.apk, latest.json)
+  1. GitHub     (GenTV_TV)   -> GitHub Releases + update-manifest/config.json + <api_base_url>releases/
+  2. Homepage   (homepage)   -> <api_base_url>homepage/   (gentv-tv-<ver>.apk, latest.apk, latest.json)
+  3. EmotnStore (EmotnStore) -> <api_base_url>emotnstore/ (gentv-tv-<ver>.apk, latest.apk, latest.json)
 
 The GitHub APK is the app-release.apk already built and tested; it is built only when missing. The two channel APKs are
 built from the same commit and kept in work/tv-release-channels/, so a retry uploads the same bytes.
@@ -106,13 +106,7 @@ def _channel_apks(root: Path, stage: Path, version: str, api_base: str, reuse: b
     return outputs
 
 
-def _verify_apk(
-    apk: Path,
-    sdk: Path,
-    expected_cert: str,
-    expected_umeng_sha: str,
-    expected_channel: str,
-) -> dict:
+def _verify_apk(apk: Path, sdk: Path, expected_cert: str, expected_channel: str = 'GenTV_TV') -> dict:
     apksigner = _find_build_tool(sdk, 'apksigner')
     aapt = _find_build_tool(sdk, 'aapt')
 
@@ -123,10 +117,6 @@ def _verify_apk(
 
     with zipfile.ZipFile(apk) as z:
         dex = b''.join(z.read(n) for n in z.namelist() if re.fullmatch(r'classes[0-9]*\.dex', n))
-    assert expected_umeng_sha in {
-        hashlib.sha256(k).hexdigest()
-        for k in re.findall(rb'(?<![0-9A-Za-z])[0-9A-Fa-f]{24}(?![0-9A-Za-z])', dex)
-    }, f'Release APK ({expected_channel}) lacks the configured Umeng AppKey'
     # Some TV firmware has its own Guava on the boot class path, which then replaces ours and stops Home from opening
     # (launcher/app/proguard-rules.pro moves Guava to com.gentv.tv.shaded).
     assert b'Lcom/google/common/' not in dex, (
@@ -141,15 +131,6 @@ def _verify_apk(
     min_sdk_match = re.search(r"sdkVersion:'([0-9]+)'", badging)
     assert min_sdk_match, 'Cannot verify TV APK minimum SDK'
     min_sdk = int(min_sdk_match[1])
-
-    xml = subprocess.check_output([str(aapt), 'dump', 'xmltree', str(apk), 'AndroidManifest.xml'], text=True)
-    ch_match = re.search(
-        r'android:name\([^)]+\)="UMENG_CHANNEL".*?\n\s*A: android:value\([^)]+\)="([^"]+)"',
-        xml,
-    )
-    assert ch_match and ch_match[1] == expected_channel, (
-        f'Manifest UMENG_CHANNEL mismatch: expected={expected_channel}, got={ch_match[1] if ch_match else None}'
-    )
 
     size = apk.stat().st_size
     sha = hashlib.sha256(apk.read_bytes()).hexdigest()
@@ -327,20 +308,18 @@ def main() -> None:
     gradlew = root / ('launcher/gradlew.bat' if os.name == 'nt' else 'launcher/gradlew')
     expected_out = subprocess.check_output(
         [str(gradlew), '-p', str(root / 'launcher'), '--offline', '--no-daemon', '-q',
-         ':app:releaseCertificateSha256', ':app:releaseUmengAppKeySha256'],
+         ':app:releaseCertificateSha256'],
         text=True,
     )
     cert_m = re.search(r'GENTV_RELEASE_CERT=([0-9a-f]{64})', expected_out)
-    umeng_m = re.search(r'GENTV_UMENG_KEY_SHA256=([0-9a-f]{64})', expected_out)
     assert cert_m, 'Formal release certificate is not configured'
-    assert umeng_m, 'Umeng AppKey is not configured'
-    expected_cert, expected_umeng_sha = cert_m[1], umeng_m[1]
+    expected_cert = cert_m[1]
 
     api_base = a.api_base_url
     default_apk = _built_apk(root)
     if not default_apk.is_file():
         _build_channel_apk(root, 'GenTV_TV', api_base)
-    primary_info = _verify_apk(default_apk, sdk, expected_cert, expected_umeng_sha, 'GenTV_TV')
+    primary_info = _verify_apk(default_apk, sdk, expected_cert, 'GenTV_TV')
     version = primary_info['versionName']
     code = primary_info['versionCode']
 
@@ -350,7 +329,7 @@ def main() -> None:
         stage = root / 'work/tv-release-channels' / f'{version}-{source}'
         apks = _channel_apks(root, stage, version, api_base, reuse=not source.endswith('-dirty'))
         for slug, channel_name in EXTRA_CHANNELS:
-            info = _verify_apk(apks[slug], sdk, expected_cert, expected_umeng_sha, channel_name)
+            info = _verify_apk(apks[slug], sdk, expected_cert, channel_name)
             assert (info['versionName'], info['versionCode']) == (version, code), f'Version mismatch across channels: {slug}'
             apk_name = apks[slug].name
             manifest = {

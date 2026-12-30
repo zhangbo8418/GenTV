@@ -1543,7 +1543,6 @@ public final class WallpaperGalleryActivity extends ActivityTransitions.Page {
 
     private void useUserWallpaper(String id) {
         if (importRequest != null) return;
-        ProductEvents.send(this, "wallpaper", "action", "use_local");
         WallpaperShuffle.stop(this);
         saveActiveCatalogId("");
         BundledWallpapers.select(this, id);
@@ -1726,7 +1725,6 @@ public final class WallpaperGalleryActivity extends ActivityTransitions.Page {
             work.temp().discard();
             clearLocalImport();
         }
-        ProductEvents.send(this, "wallpaper", "action", "import_local", "result", imported == null ? "fail" : "ok");
         if (imported == null) {
             int message = work.expired() ? R.string.wallpaper_user_import_timeout
                     : error instanceof UserWallpaper.ImportFailure failure ? importErrorMessage(failure.reason)
@@ -1789,7 +1787,6 @@ public final class WallpaperGalleryActivity extends ActivityTransitions.Page {
                 String imported = id;
                 postPage(() -> {
                     if (isDestroyed()) return;
-                    ProductEvents.send(this, "wallpaper", "action", "import_lan", "result", imported == null ? "fail" : "ok");
                     if (imported == null) {
                         if (sheet != null) sheet.status(R.string.wallpaper_lan_import_failed);
                         return;
@@ -1823,7 +1820,6 @@ public final class WallpaperGalleryActivity extends ActivityTransitions.Page {
     private void apply(JSONObject item, String kind, boolean fallback, PosterHolder holder) {
         if (applying || pageClosed || isFinishing()) return;
         if (fallback && item.optString("path").isEmpty()) {
-            ProductEvents.send(this, "wallpaper", "action", "apply_default");
             WallpaperShuffle.stop(this);
             saveActiveCatalogId("default");
             BundledWallpapers.select(this, "classic");
@@ -1895,8 +1891,6 @@ public final class WallpaperGalleryActivity extends ActivityTransitions.Page {
                 }
             } catch (Exception error) {
                 android.util.Log.w("GenTV.Wallpaper", "Wallpaper download/import failed", error);
-                ProductEvents.send(this, "wallpaper", "action", "apply_online", "result", "fail", "mode", mode,
-                        "reason", ProductEvents.reason(error));
                 if (error instanceof java.net.UnknownHostException)
                     failureMessage = copy("无法解析壁纸服务地址，请检查网络后重试", "Cannot resolve wallpaper service. Check your network and retry.");
                 else if (error instanceof java.net.SocketTimeoutException)
@@ -1957,8 +1951,6 @@ public final class WallpaperGalleryActivity extends ActivityTransitions.Page {
             if (downloaded) WallpaperShuffle.adopt(this, local);
             WallpaperShuffle.showing(this, round, shuffleItem, local);
         }
-        ProductEvents.send(this, "wallpaper", "action", "apply_online", "result", "ok",
-                "mode", shuffleItem == null ? "single" : "shuffle", "source", downloaded ? "download" : "cache");
         saveActiveCatalogId(targetId);
         BundledWallpapers.select(this, local);
         finish();

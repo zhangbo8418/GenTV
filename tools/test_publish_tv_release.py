@@ -13,12 +13,7 @@ import zipfile
 import publish_tv_release as release
 from tv_update_backup import CERT, MAX_MANIFEST_BYTES, backup_manifest
 
-KEY = b'0123456789abcdef01234567'
 BADGING = "package: name='com.gentv.tv' versionCode='59' versionName='3.7.37' platform\nsdkVersion:'17'\n"
-MANIFEST = '''        E: meta-data (line=1)
-          A: android:name(0x01010003)="UMENG_CHANNEL" (Raw: "UMENG_CHANNEL")
-          A: android:value(0x01010024)="homepage" (Raw: "homepage")
-'''
 
 
 class PublishTvReleaseTest(unittest.TestCase):
@@ -72,23 +67,20 @@ class PublishTvReleaseTest(unittest.TestCase):
         self.channels()
         self.assertEqual(self.built, ['homepage', 'EmotnStore', 'EmotnStore'])
 
-    def verify(self, dex, channel='homepage'):
+    def verify(self, dex):
         with zipfile.ZipFile(self.apk, 'w') as z:
             z.writestr('classes.dex', dex)
-        outputs = [f'Signer #1 certificate SHA-256 digest: {CERT}\n', BADGING, MANIFEST]
+        outputs = [f'Signer #1 certificate SHA-256 digest: {CERT}\n', BADGING]
         with mock.patch.object(release, '_find_build_tool', return_value=Path('tool')), \
                 mock.patch.object(release.subprocess, 'check_output', side_effect=outputs), \
                 contextlib.redirect_stdout(io.StringIO()):
-            return release._verify_apk(self.apk, self.root, CERT, hashlib.sha256(KEY).hexdigest(), channel)
+            return release._verify_apk(self.apk, self.root, CERT)
 
-    def test_verification_refuses_firmware_guava_missing_key_and_wrong_channel(self):
-        info = self.verify(b'"' + KEY + b'"')
+    def test_verification_refuses_firmware_guava(self):
+        info = self.verify(b'dex')
         self.assertEqual((info['versionCode'], info['versionName'], info['minSdk']), (59, '3.7.37', 17))
-        for dex, channel, reason in ((b'"' + KEY + b'" Lcom/google/common/base/Joiner;', 'homepage', 'com.google.common'),
-                                     (b'none', 'homepage', 'AppKey'),
-                                     (b'"' + KEY + b'"', 'EmotnStore', 'mismatch')):
-            with self.assertRaisesRegex(AssertionError, reason):
-                self.verify(dex, channel)
+        with self.assertRaisesRegex(AssertionError, 'com.google.common'):
+            self.verify(b'dex Lcom/google/common/base/Joiner;')
 
     def test_channel_downloads_need_a_configured_api_address(self):
         error = io.StringIO()
@@ -223,7 +215,7 @@ class PublishTvReleaseTest(unittest.TestCase):
         error = io.StringIO()
         with mock.patch.object(release, '__file__', str(self.root / 'tools' / 'publish_tv_release.py')), \
                 mock.patch.dict(os.environ, {'ANDROID_HOME': str(self.root)}), \
-                mock.patch.object(release.subprocess, 'check_output', return_value=f'GENTV_RELEASE_CERT={CERT}\nGENTV_UMENG_KEY_SHA256={CERT}'), \
+                mock.patch.object(release.subprocess, 'check_output', return_value=f'GENTV_RELEASE_CERT={CERT}'), \
                 mock.patch.object(release, '_verify_apk', return_value=info), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(error):
             with mock.patch('sys.argv', argv), self.assertRaises(SystemExit) as done:
@@ -260,7 +252,7 @@ class PublishTvReleaseTest(unittest.TestCase):
         error = io.StringIO()
         with mock.patch.object(release, '__file__', str(self.root / 'tools' / 'publish_tv_release.py')), \
                 mock.patch.dict(os.environ, {'ANDROID_HOME': str(self.root)}), mock.patch('sys.argv', argv), \
-                mock.patch.object(release.subprocess, 'check_output', return_value=f'GENTV_RELEASE_CERT={CERT}\nGENTV_UMENG_KEY_SHA256={CERT}'), \
+                mock.patch.object(release.subprocess, 'check_output', return_value=f'GENTV_RELEASE_CERT={CERT}'), \
                 mock.patch.object(release, '_verify_apk', return_value=info), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(error):
             path.write_text('## English summary\n' + exact_backup_limit, encoding='utf-8')
@@ -318,7 +310,7 @@ class PublishTvReleaseTest(unittest.TestCase):
                         self.assertFalse(extra, 'explicit notes should skip reading the live manifest')
                         self.assertIn('/var/lib/gentv-tv/update.json', command[-1])
                         return json.dumps(live)
-                    return f'GENTV_RELEASE_CERT={CERT}\nGENTV_UMENG_KEY_SHA256={CERT}'
+                    return f'GENTV_RELEASE_CERT={CERT}'
 
                 with mock.patch.object(release, '__file__', str(self.root / 'tools' / 'publish_tv_release.py')), \
                         mock.patch.dict(os.environ, {'ANDROID_HOME': str(self.root)}), \

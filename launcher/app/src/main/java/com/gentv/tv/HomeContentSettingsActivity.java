@@ -204,14 +204,10 @@ public final class HomeContentSettingsActivity extends ActivityTransitions.Page 
             if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
                 installHandoff.whenResumed(() -> {
                     if (ApkInstaller.confirm(HomeContentSettingsActivity.this, intent)) return;
-                    ProductEvents.send(context, "extension", "step", "install", "result", "fail", "reason", "confirm_unavailable");
                     installOnScreen();
                 });
                 return;
             }
-            ProductEvents.send(context, "extension", "step", "install", "result",
-                    status == PackageInstaller.STATUS_SUCCESS ? "ok" : status == PackageInstaller.STATUS_FAILURE_ABORTED ? "cancelled" : "fail",
-                    "status", Math.max(0, status));
             if (status == PackageInstaller.STATUS_SUCCESS) {
                 finishInstall(0);
                 discoverInstalledExtensions();
@@ -751,7 +747,6 @@ public final class HomeContentSettingsActivity extends ActivityTransitions.Page 
 
     private void switchDisplay(boolean on) {
         HomeContentRegistry.switchOn(this, on);
-        ProductEvents.send(this, "extension", "step", on ? "switch_on" : "switch_off");
         renderGallery();
     }
 
@@ -777,7 +772,6 @@ public final class HomeContentSettingsActivity extends ActivityTransitions.Page 
         Runnable proceed = () -> {
             dialog.dismiss();
             if (entry.installed != null) {
-                if (active(entry)) ProductEvents.send(this, "extension", "step", "view");
                 enableOnHome(entry.installed);
             } else if (entry.apk != null) beginDownload(entry);
         };
@@ -789,7 +783,6 @@ public final class HomeContentSettingsActivity extends ActivityTransitions.Page 
         if (childProtection() || installDialog != null || destroyed) return;
         addingPackage = entry.packageName;
         addingCertificate = entry.apk.certificate;
-        ProductEvents.send(this, "extension", "step", "add");
         startInstall(entry);
     }
 
@@ -800,14 +793,12 @@ public final class HomeContentSettingsActivity extends ActivityTransitions.Page 
         }
         if (installDialog != null || destroyed) return;
         updatingPackage = entry.packageName;
-        ProductEvents.send(this, "extension", "step", "update");
         startInstall(entry);
     }
 
     void confirmStop(StoreEntry entry, Dialog dialog) {
         prompt(entry.name, R.string.ext_stop_note, R.string.ext_action_revoke, () -> {
             HomeContentRegistry.allow(this, entry.installed, false);
-            ProductEvents.send(this, "extension", "step", "revoke");
             dialog.dismiss();
             renderGallery();
         });
@@ -895,7 +886,6 @@ public final class HomeContentSettingsActivity extends ActivityTransitions.Page 
             return;
         }
         if (!HomeContentRegistry.allowed(this, ext)) {
-            ProductEvents.send(this, "extension", "step", "allow");
             HomeContentRegistry.allow(this, ext, true);
         }
         // Content switched off on this page would leave Home showing nothing after this press: the press turns it on.
@@ -909,7 +899,6 @@ public final class HomeContentSettingsActivity extends ActivityTransitions.Page 
             showOnHomeWhenResumed = ext;
             return;
         }
-        if (!ExtensionSetup.onFirstRow(this, ext.key())) ProductEvents.send(this, "extension", "step", "place");
         try {
             MainActivity.requestExtensionPlacement(ext.key());
             ActivityTransitions.start(this,
@@ -939,7 +928,6 @@ public final class HomeContentSettingsActivity extends ActivityTransitions.Page 
         addingPackage = null;
         addingCertificate = null;
         if (ext == null || certificate == null || !certificate.equals(ext.signer)) {
-            ProductEvents.send(this, "extension", "step", "add", "result", "not_extension");
             Toast.makeText(this, getString(R.string.ext_no_provider, appLabel(pkg)), Toast.LENGTH_LONG).show();
             return;
         }
@@ -972,7 +960,6 @@ public final class HomeContentSettingsActivity extends ActivityTransitions.Page 
             Toast.makeText(this, androidRequirement(entry.apk.minSdk), Toast.LENGTH_LONG).show();
             return;
         }
-        ProductEvents.send(this, "extension", "step", "download", "result", "start", "source", entry.official ? "official" : "community");
         if (Build.VERSION.SDK_INT < 21) {
             Toast.makeText(this, R.string.not_available, Toast.LENGTH_SHORT).show();
             return;
@@ -982,7 +969,6 @@ public final class HomeContentSettingsActivity extends ActivityTransitions.Page 
         // Some firmware (Dangbei, for one) removes that settings page: then go on to its own install screen.
         if (ApkInstaller.askPermission(this, "extension")) {
             Toast.makeText(this, R.string.ext_install_permission, Toast.LENGTH_LONG).show();
-            ProductEvents.send(this, "extension", "step", "download", "result", "needs_permission");
             installAfterPermission = entry;   // continues in onResume once allowed
             return;
         }
@@ -1066,7 +1052,6 @@ public final class HomeContentSettingsActivity extends ActivityTransitions.Page 
                 ExtensionCatalog.Apk.Check check = listed.check(Build.VERSION.SDK_INT, actualMinSdk,
                         () -> UpdatePackage.matchesCertificate(app, target, entry.packageName, listed.certificate));
                 if (check == ExtensionCatalog.Apk.Check.UNSUPPORTED_ANDROID) {
-                    ProductEvents.send(app, "extension", "step", "download", "result", "fail", "reason", "min_sdk");
                     ShareCodeApkRepository.deleteCachedApk(target);
                     ui.post(page -> {
                         if (page.installDialog != dialog) return;
@@ -1076,7 +1061,6 @@ public final class HomeContentSettingsActivity extends ActivityTransitions.Page 
                     return;
                 }
                 if (check == ExtensionCatalog.Apk.Check.INVALID) {
-                    ProductEvents.send(app, "extension", "step", "download", "result", "fail", "reason", "package_mismatch");
                     ShareCodeApkRepository.deleteCachedApk(target);
                     ui.post(page -> page.closeInstallDialog(dialog, R.string.ext_install_invalid));
                     return;
@@ -1093,14 +1077,10 @@ public final class HomeContentSettingsActivity extends ActivityTransitions.Page 
                                 () -> page.installHandoff.whenResumed(page::installOnScreen), page::installerReturned);
                     });
                 });
-                ProductEvents.send(app, "extension", "step", "download", "result", "ok");
             } catch (IOException | RuntimeException error) {
                 if (Thread.currentThread().isInterrupted()) {
-                    ProductEvents.send(app, "extension", "step", "download", "result", "cancelled");
                     return;
                 }
-                ProductEvents.send(app, "extension", "step", "download", "result", "fail",
-                        "reason", ShareCodeActivity.downloadFailure(error));
                 Log.w(TAG, "Extension download failed", error);
                 ui.post(page -> page.downloadFailed(dialog, entry));
             }
@@ -1150,7 +1130,6 @@ public final class HomeContentSettingsActivity extends ActivityTransitions.Page 
         addingPackage = pkg;
         addingCertificate = certificate;
         updatingPackage = updating;
-        ProductEvents.send(this, "extension", "step", "install", "result", "screen");
         ApkInstaller.openScreenOnly(this, file, ApkInstaller.Source.VERIFIED, installWorker,
                 installHandoff.dispatcher(), () -> {
                     addingPackage = null;

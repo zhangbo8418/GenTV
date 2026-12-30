@@ -89,7 +89,6 @@ final class ApkInstaller {
             return true;
         } catch (RuntimeException unavailable) {
             Log.w(TAG, "No install permission page, installing without it: " + unavailable);
-            ProductEvents.send(activity, "install_page_missing", "source", source, "model", ProductEvents.model());
             return false;
         }
     }

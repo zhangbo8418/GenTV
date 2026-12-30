@@ -10,7 +10,7 @@ import java.net.URI;
 import java.io.*;
 import java.util.Locale;
 
-/** Small foreground-only client for the GenTV API; optional Umeng metrics are separate. */
+/** Small foreground-only client for the GenTV API. */
 final class TvCloud {
     /** Empty in builds without a configured GenTV API; every cloud feature is then off. */
     static final String BASE = BuildConfig.API_BASE_URL;
@@ -363,10 +363,6 @@ final class TvCloud {
                     if (!request.acceptResult()) return;
                     rememberValidated(app, latest, level, hash);
                     promptPending = shouldPrompt(app, latest, level);
-                    ProductEvents.send(app, "update", "step", "auto_check", "result",
-                            latest <= BuildConfig.VERSION_CODE ? "current" : "available",
-                            "required", level == UpdatePolicy.FORCE ? 1 : 0, "level", UpdatePolicy.name(level),
-                            "prompt", promptPending ? 1 : 0);
                     MainActivity home = SettingsKey.focusedDesktop();
                     if (home != null) home.onUpdateCheckReady();
                 });
@@ -375,8 +371,6 @@ final class TvCloud {
                     if (!request.acceptResult()) return;
                     android.util.Log.w("GenTV.Update", "Both update checks failed", error);
                     cached.edit().putInt("updateFailures", cached.getInt("updateFailures", 0) + 1).apply();
-                    ProductEvents.send(app, "update", "step", "auto_check", "result", "fail",
-                            "reason", ProductEvents.updateReason(error));
                 });
             }
         });

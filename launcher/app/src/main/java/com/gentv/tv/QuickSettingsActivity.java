@@ -357,7 +357,7 @@ public final class QuickSettingsActivity extends Activity {
             label.animate().translationY(focused ? dpF(1.5f) : 0f)
                     .setDuration(animateFocus ? 140 : 0).start();
         });
-        cell.setOnClickListener(v -> { v.requestFocusFromTouch(); quick(labelRes); action.run(); });
+        cell.setOnClickListener(v -> { v.requestFocusFromTouch(); action.run(); });
         return cell;
     }
 
@@ -442,7 +442,6 @@ public final class QuickSettingsActivity extends Activity {
         });
         card.setOnClickListener(v -> {
             v.requestFocusFromTouch();
-            ProductEvents.send(this, "quick_panel", "item", "wallpaper");
             launch(new Intent(this, WallpaperGalleryActivity.class));
         });
         registerNavigation(card, card);
@@ -521,7 +520,6 @@ public final class QuickSettingsActivity extends Activity {
                 newBadges.markRead(featureKey);
                 featureBadges.get(featureKey).showNew(false);
             }
-            quick(labelRes);
             action.run();
         });
     }
@@ -789,11 +787,6 @@ public final class QuickSettingsActivity extends Activity {
         states.addState(new int[]{android.R.attr.state_pressed}, roundedPixels(PRESSED_WHITE, 0, radius));
         states.addState(new int[]{}, roundedPixels(idleFill, idleBorder, radius));
         return states;
-    }
-
-    /** {@code quick_panel} event named after the entry's label resource (a fixed identifier, not its text). */
-    private void quick(int labelRes) {
-        ProductEvents.send(this, "quick_panel", "item", getResources().getResourceEntryName(labelRes));
     }
 
     private void openInputs() {

@@ -4,7 +4,7 @@ English · [简体中文](PRIVACY.zh-CN.md)
 
 This page describes the network use of official GenTV builds. Builds made from this source without a configured GenTV API base, including forks, never contact the GenTV service.
 
-GenTV has no accounts or advertising. The TV app includes Umeng's U-App analytics and U-APM stability SDKs, which run in official release builds; there is no switch to turn them off. The phone app does not use Umeng.
+GenTV has no accounts or advertising. Neither the TV app nor the phone app bundles analytics or advertising SDKs, and neither collects usage statistics, advertising IDs, OAIDs, MAC addresses or device identifiers.
 
 ## GenTV TV
 
@@ -15,9 +15,6 @@ GenTV has no accounts or advertising. The TV app includes Umeng's U-App analytic
 | Online wallpapers | While the home screen shows online wallpapers | Requests for the wallpaper list (refreshed about every six hours) and the images. Downloaded images are cached on the TV. |
 | Default wallpaper | Once, the first time Home opens after a fresh install | Requests the wallpaper list and its first kitten video, saved as a local wallpaper. An update, or a TV where a wallpaper was already chosen, makes no request. |
 | Share codes | When you add a share code from your phone, enter one on the TV, or delete one of yours | Adding sends the name and link you entered and this TV's random share key; entering sends only the code; deleting sends the code and the share key. |
-| Usage statistics | Always on in builds connected to the GenTV service (since 3.7.21, which removed the Settings switch) | A local factory MAC if the OS permits access, a random installation ID, session ID, fixed page/action events, event time and order, app version, Android SDK and foreground duration. The ID stays local across upgrades and is reset by clearing app data or reinstalling. Debug and emulator reports are test traffic. |
-| Umeng U-App analytics | Always on in official release builds, which carry an Umeng AppKey (since 3.7.21, which removed the switch). Builds without an AppKey never start Umeng. | Umeng receives device identifiers (such as Android ID, OAID or a generated ID), network information, app version, and GenTV page views and feature events for usage analysis. Events carry only fixed identifiers (such as the step, result, failure category, file type or menu entry) and counts, sizes or durations; the event for a TV without the system page that allows installing apps also carries its brand and model. The [event list](docs/analytics-events.md) is public. On Android 4.x, where U-APM does not run, the next launch after a crash sends the exception type and the first GenTV code location. GenTV does not pass app names, package names, share codes, links, file names, typed text or error messages as custom events. Umeng's SDK collection follows its [privacy policy](https://www.umeng.com/page/policy). Previously sent data cannot be recalled. |
-| Umeng U-APM crash reports | Official release builds on Android 5.0 and later, when GenTV crashes, stops responding (ANR) or stalls the screen | A report about the failure: the full stack traces of GenTV's threads and the error message, GenTV's own recent log lines, the files and memory regions GenTV had open, CPU registers and the memory next to them, GenTV's memory, storage and battery state, whether the device is rooted, the device model, Android version and kernel, the app version and channel, and the GenTV screens opened just before. Reports are kept in GenTV's private storage and sent at once or on the next launch. GenTV turns off U-APM's network, memory, page, power and memory-leak monitors. Umeng's handling follows its [privacy policy](https://www.umeng.com/page/policy). |
 
 ## GenTV Remote (phone)
 
@@ -26,11 +23,8 @@ GenTV has no accounts or advertising. The TV app includes Umeng's U-App analytic
 | Update check | At most once a day when the app starts, and when you select *Check for updates* in Settings | The request for the update list |
 | Update download | Only after you choose to download | The request for the release file, verified by size and SHA-256 before installation |
 | Feedback | Only when you submit the feedback form | Your message and feedback type, the page you sent it from, an email address if you enter one, phone model, Android version, app version, a random install ID and any log or screenshot you choose to attach |
-| Usage statistics | Off by default in schema 3; enable in Settings after reviewing the revised disclosure. Debug builds never send statistics. | When enabled: a local factory MAC if the OS permits access, a random installation ID, a changing session ID, fixed page/feature events and their order/time, app version, Android SDK and foreground duration. No typed content is sent. Emulator and manually marked reports are test traffic. |
 
-The following details concern only usage statistics sent to the GenTV server, not Umeng analytics.
 
-The server immediately converts valid MAC addresses to an app-scoped HMAC using a random server secret and does not store or display raw MACs. MAC hashes take priority over installation IDs for deduplication and may link reinstallations. Empty, placeholder, randomized or inaccessible MACs fall back to installation IDs. MAC-based matching is not a guarantee of physical device counts: network interfaces can differ. Updating from the old collection requires enabling statistics again; old MAC-less records cannot be linked across reinstallations. Disabling does not remove historical links; contact GenTV to request remote-data deletion. Statistics never include IP addresses, serial numbers, TV names, Wi-Fi names, app lists, files, logs, screenshots or text you type. Turning statistics off clears unsent events and resets the statistics installation ID. Upgrades preserve this app-local ID; clearing data or reinstalling resets it. Upgrades preserve an explicit choice to disable statistics. Requests that have already been sent cannot be recalled by the app.
 
 ## Data that stays on your devices
 
@@ -44,14 +38,11 @@ If you enable ad filtering in GenTV Remote, the app configures the TV to use AdG
 
 ## Retention on the GenTV service
 
-- Phone usage events are kept for 30 days and then deleted; only daily totals are kept after that.
 - Feedback is kept for 30 days and then deleted.
 - A share code keeps its name, link, creation time and a SHA-256 of the share key; not the key itself, an IP address or a device identifier. Deleting it on the TV that created it removes it from the live database at once. Anyone who enters a code sees its name and link, and four-digit codes can be tried one by one, so do not use share codes for private links.
-- Legacy TV usage statistics remain daily totals per app version, without an installation ID.
-- Schema 2/3 event paths and session records are retained for 30 days. Daily per-installation activity is retained for 400 days. The server stores installation ID hashes, keyed MAC hashes and their mappings, not raw MACs or installation IDs; first/last observation metadata remains until 400 days of inactivity. TV and phone installation IDs are separate and not linked.
-- The authenticated report shows aggregate new-installation, active-installation, retention, foreground-duration and path statistics. A new installation means first observed reporting, not an independently verified physical device or install timestamp. Test traffic is excluded by default.
+- Usage statistics and events sent by older app versions are still pruned under their original retention periods (events 30 days, daily per-installation activity 400 days); current versions no longer send them.
 - The server backup tool keeps the latest 14 database snapshots. A snapshot can still contain records removed from the live database until that snapshot expires; live-database deletion does not immediately remove those backup copies.
-- As with any network connection, the service sees the IP address of each request. GenTV does not store it in statistics or feedback records.
+- As with any network connection, the service sees the IP address of each request. GenTV does not store it in feedback records.
 
 Home no longer performs built-in weather requests or IP-based city lookup. Independent weather plug-ins retain their own networking and data handling; removing the built-in Home feature does not change those plug-ins. For TVs still on version 3.7.18, which identified the weather city from the connection's public IPv4 address, the GenTV service keeps answering that lookup: it forwards the address to AMap's IP location API and returns a city, keeping only a bounded six-hour city cache indexed by an ephemeral keyed hash, without persistent IP storage. The lookup will be withdrawn once those TVs have updated.
 

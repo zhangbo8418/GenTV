@@ -11,7 +11,7 @@ plugins {
 val signing = rootProject.file("keys/signing.properties").takeIf { it.exists() }?.let { f ->
     Properties().apply { f.inputStream().use { load(it) } }
 }
-// Updates, feedback and statistics stay off unless a GenTV API base is configured:
+// Updates and feedback stay off unless a GenTV API base is configured:
 // -PgentvApiBaseUrl=..., GENTV_API_BASE_URL, or apiBaseUrl in the private keys/signing.properties.
 val apiBaseUrl = (providers.gradleProperty("gentvApiBaseUrl").orNull ?: System.getenv("GENTV_API_BASE_URL")
     ?: signing?.getProperty("apiBaseUrl") ?: "").trim()
@@ -32,8 +32,6 @@ android {
         fun quoted(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
         fun api(path: String) = if (apiBaseUrl.isEmpty()) "" else apiBaseUrl + path
         buildConfigField("String", "API_BASE_URL", quoted(apiBaseUrl))
-        buildConfigField("String", "METRICS_API", quoted(api("analytics")))
-        buildConfigField("String", "ANALYTICS_API", quoted(api("events")))
         buildConfigField("String", "UPDATE_API", quoted(api("update?platform=mobile")))
         buildConfigField("String", "DOWNLOAD_URL", quoted("https://www.gentv.me"))
         buildConfigField("String", "FEEDBACK_API", quoted(api("feedback")))

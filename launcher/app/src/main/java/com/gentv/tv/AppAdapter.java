@@ -883,7 +883,6 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
                     tip=new FolderSheet.Row(icon,false,ctx.getString(R.string.system_folder_tip_title,member.label),
                             ctx.getString(R.string.system_folder_tip_detail),false);
                     tipAction=()->{
-                        ProductEvents.send(ctx,"menu_item","item","system_folder_tip");
                         home.showAppOnHome(suggested,false);
                     };
                 }
@@ -906,7 +905,6 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             return;
         }
-        TvMetrics.action(ctx, "launch_app");
         Intent i = new Intent(Intent.ACTION_MAIN)
                 .setComponent(e.component)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);

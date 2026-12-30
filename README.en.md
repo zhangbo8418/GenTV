@@ -194,7 +194,7 @@ GenTV's TV home screen and device lists come from the computer-script approach (
 | Ad filtering | Optional Private DNS setup on supported Android 9+ TVs to reduce ad and tracker requests |
 | Game controllers | Optional controller passthrough, so games see the controller's buttons |
 | Languages | TV interface translations for more than 25 languages |
-| Updates and privacy | Signed-package and SHA-256 checks; no account; anonymous usage statistics off by default |
+| Updates and privacy | Signed-package and SHA-256 checks; no account; no usage statistics, advertising IDs or device identifiers |
 
 ### What GenTV can and can't do
 
@@ -331,7 +331,7 @@ No. Samsung Tizen, LG webOS and Hisense VIDAA aren't Android and can't run Andro
 
 ### Does GenTV collect my data?
 
-There's no GenTV account, and anonymous usage statistics are off by default. Builds from source never contact the official service. See [Privacy](PRIVACY.md).
+There's no GenTV account, and GenTV does not collect usage statistics, advertising IDs or device identifiers. Builds from source never contact the official service. See [Privacy](PRIVACY.md).
 
 ### How do I uninstall GenTV?
 

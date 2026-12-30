@@ -599,13 +599,6 @@ public final class CloudSettingsActivity extends Activity {
 
     private boolean automaticCheck() { return getIntent().getBooleanExtra(EXTRA_AUTOMATIC_CHECK, false); }
 
-    private String trigger() { return automaticCheck() ? "auto" : "manual"; }
-
-    /** Update failure kind from the exception, never its text. */
-    private static String updateFailure(Exception e) {
-        return ProductEvents.updateReason(e);
-    }
-
     private void check() {
         cancelCheck();
         mandatory(TvCloud.required(this));
@@ -622,7 +615,6 @@ public final class CloudSettingsActivity extends Activity {
                 if (version <= BuildConfig.VERSION_CODE) {
                     deliverCheck(request, () -> {
                         if (!acceptUpdate(target, level)) return;
-                        ProductEvents.send(this, "update", "step", "check", "result", "current", "trigger", trigger());
                         mandatory(false);
                         settle(getString(R.string.update_latest_title),
                                 getString(R.string.update_latest_detail, BuildConfig.VERSION_NAME));
@@ -636,8 +628,6 @@ public final class CloudSettingsActivity extends Activity {
                 String notes = TvCloud.releaseNotes(update, CompatApi.locale(getResources().getConfiguration()));
                 deliverCheck(request, () -> {
                     if (!acceptUpdate(target, level)) return;
-                    ProductEvents.send(this, "update", "step", "check", "result", "available", "trigger", trigger(),
-                            "required", level == UpdatePolicy.FORCE ? 1 : 0, "level", UpdatePolicy.name(level));
                     if (target.isPending(this)) {
                         mandatory(level == UpdatePolicy.FORCE);
                         showReady(target);
@@ -652,7 +642,6 @@ public final class CloudSettingsActivity extends Activity {
                         return;
                     }
                     android.util.Log.w("GenTV.Update", "Update check failed", e);
-                    ProductEvents.send(this, "update", "step", "check", "result", "fail", "trigger", trigger(), "reason", updateFailure(e));
                     mandatory(TvCloud.required(this));
                     failed(false, this::check);
                 });
@@ -715,7 +704,6 @@ public final class CloudSettingsActivity extends Activity {
         if (skippable) {
             skip.setOnClickListener(v -> {
                 TvCloud.skip(this, version);
-                ProductEvents.send(this, "update", "step", "skip", "result", "ok");
                 finish();
             });
         }
@@ -729,7 +717,6 @@ public final class CloudSettingsActivity extends Activity {
         long version = target.version;
         String hash = target.hash;
         working(getString(R.string.update_downloading_title, name), getString(R.string.update_downloading_detail, 0));
-        ProductEvents.send(this, "update", "step", "download", "result", "start", "route", tryBackup ? "primary" : "backup");
         WORK.execute(()->{
             File file = new File(getCacheDir(),"updates/gentv.apk.part");
             try {
@@ -758,7 +745,6 @@ public final class CloudSettingsActivity extends Activity {
                     runOnUiThread(() -> { if (!isFinishing() && !isDestroyed()) check(); });
                     return;
                 }
-                ProductEvents.send(this, "update", "step", "download", "result", "ok", "route", tryBackup ? "primary" : "backup");
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     installTarget = target;
@@ -767,8 +753,6 @@ public final class CloudSettingsActivity extends Activity {
                 });
             } catch(Exception e) {
                 android.util.Log.w("GenTV.Update", "Update download failed", e); file.delete();
-                ProductEvents.send(this, "update", "step", "download", "result", "fail", "route", tryBackup ? "primary" : "backup",
-                        "reason", updateFailure(e));
                 if (tryBackup && url.startsWith(TvCloud.BASE + "releases/")) {
                     try {
                         JSONObject backup = TvCloud.backupUpdateManifest(this);
@@ -840,7 +824,7 @@ public final class CloudSettingsActivity extends Activity {
                 File verified = target.verifiedFile(getApplicationContext());
                 runOnUiThread(() -> installHandoff.whenResumed(() -> installVerified(verified)));
             } catch (Exception failure) {
-                runOnUiThread(() -> installFailed(updateFailure(failure)));
+                runOnUiThread(() -> installFailed());
             }
         });
     }
@@ -856,10 +840,8 @@ public final class CloudSettingsActivity extends Activity {
             installing = false;
             settle(getString(R.string.update_permission_title), getString(R.string.cloud_install_permission));
             offer(R.string.update_install_now, this::install);
-            ProductEvents.send(this, "update", "step", "install", "result", "needs_permission");
             return;
         }
-        ProductEvents.send(this, "update", "step", "install", "result", "start");
         java.util.concurrent.atomic.AtomicInteger handoffJobs = new java.util.concurrent.atomic.AtomicInteger();
         ApkInstaller.openScreen(this, verified, -1, task -> {
             handoffJobs.incrementAndGet();
@@ -873,7 +855,7 @@ public final class CloudSettingsActivity extends Activity {
                     });
                 }
             });
-        }, () -> installFailed("installer_unavailable"));
+        }, () -> installFailed());
     }
 
     private void offerInstallAgain() {
@@ -883,10 +865,9 @@ public final class CloudSettingsActivity extends Activity {
         offer(R.string.update_install_now, this::install);
     }
 
-    private void installFailed(String reason) {
+    private void installFailed() {
         if (isFinishing() || isDestroyed()) return;
         installing = false;
-        ProductEvents.send(this, "update", "step", "install", "result", "fail", "reason", reason);
         TvCloud.discardPending(this, installTarget);
         failed(true, this::check);
     }

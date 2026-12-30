@@ -1,9 +1,5 @@
 package com.gentv.mobile
 
-import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.launch
-import com.gentv.mobile.data.Analytics
-import com.gentv.mobile.data.Analytics.Event
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -33,49 +29,6 @@ import com.gentv.mobile.ui.GenTVTheme
 import java.io.File
 
 class MainActivity : ComponentActivity() {
-    private val analyticsPreferences by lazy { getSharedPreferences("gentv_metrics", MODE_PRIVATE) }
-    private val metrics: com.gentv.mobile.data.MetricsViewModel by viewModels()
-    private val analytics get() = metrics.analytics
-
-    private fun observeMetrics() {
-        if (BuildConfig.DEBUG) return // Emulator and development traffic never enters product metrics.
-        lifecycleScope.launch {
-            var previous: UiState? = null
-            vm.ui.collect { state ->
-                val before = previous
-                if (before?.wizard?.step != state.wizard.step || (before?.desktop == null) != (state.desktop == null)) {
-                    analytics.record(Event.SCREEN_VIEW, if (state.desktop != null) "desktop" else state.wizard.step.name.lowercase(java.util.Locale.ROOT))
-                }
-                if (before != null && before.connect::class != state.connect::class) {
-                    val result = when (state.connect) {
-                        is com.gentv.core.flow.ConnectState.Connected -> "connected"
-                        is com.gentv.core.flow.ConnectState.Denied -> "denied"
-                        is com.gentv.core.flow.ConnectState.Unreachable -> "unreachable"
-                        is com.gentv.core.flow.ConnectState.Failed -> "failed"
-                        else -> null
-                    }
-                    result?.let { analytics.record(Event.CONNECTION_RESULT, it) }
-                }
-                if (before?.tidy?.finished == false && state.tidy.finished) analytics.record(Event.TIDY_COMPLETE)
-                if (before != null) state.files.items.forEach { item ->
-                    val old = before.files.items.firstOrNull { it.id == item.id }
-                    if (old != null && old.status != item.status) analytics.record(Event.FILE_SEND_RESULT, item.status.name.lowercase(java.util.Locale.ROOT))
-                }
-                if (before != null && before.settingsUpdate != state.settingsUpdate) {
-                    val result = when (state.settingsUpdate) {
-                        com.gentv.mobile.data.UpdateStatus.Current -> "current"
-                        is com.gentv.mobile.data.UpdateStatus.Available -> "available"
-                        com.gentv.mobile.data.UpdateStatus.Failed -> "failed"
-                        com.gentv.mobile.data.UpdateStatus.Unconfigured -> "unconfigured"
-                        else -> null
-                    }
-                    result?.let { analytics.record(Event.UPDATE_CHECK, it) }
-                }
-                previous = state
-            }
-        }
-    }
-
     private val selfUpdate: com.gentv.mobile.data.SelfUpdate by viewModels()
 
 
@@ -116,7 +69,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        observeMetrics()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() { if (!vm.back()) finish() }
         })
@@ -129,19 +81,6 @@ class MainActivity : ComponentActivity() {
                 ) { GenTVApp(state, vm, ::shareLogs, host) }
             }
         }
-    }
-
-    override fun onStart() {
-        super.onStart()
-        if (!BuildConfig.DEBUG) {
-            analytics.onForeground()
-            analytics.record(Event.SCREEN_VIEW, if (vm.ui.value.desktop != null) "desktop" else vm.ui.value.wizard.step.name.lowercase(java.util.Locale.ROOT))
-        }
-    }
-
-    override fun onStop() {
-        if (!BuildConfig.DEBUG) analytics.onBackground()
-        super.onStop()
     }
 
     /** While the remote is open, the phone's volume buttons turn the TV's volume. */
@@ -169,9 +108,7 @@ class MainActivity : ComponentActivity() {
     private val host by lazy { Host(
         sendFeedback = { draft, includeLog ->
             val log = if (includeLog) runCatching { vm.exportLogs(File(cacheDir, "share"), BuildConfig.VERSION_NAME).readText() }.getOrNull() else null
-            val result = if (GenTVFeedback.ENDPOINT.isBlank()) false else feedback.send(draft.copy(log = log))
-            if (!BuildConfig.DEBUG) analytics.record(Event.FEEDBACK_SUBMIT, if (GenTVFeedback.ENDPOINT.isBlank()) "unconfigured" else if (result) "success" else "failed")
-            result
+            if (GenTVFeedback.ENDPOINT.isBlank()) false else feedback.send(draft.copy(log = log))
         },
         renderCard = { ShareCard(this, vm.ui.value.icons).render(it) },
         shareCard = { stats ->
@@ -191,16 +128,6 @@ class MainActivity : ComponentActivity() {
         requestReview = ::requestReview,
         selfUpdate = selfUpdate,
         installUpdate = { selfUpdate.install(this) },
-        analyticsEnabled = { analyticsPreferences.getBoolean("enabled_v3", false) },
-        setAnalyticsEnabled = { enabled ->
-            analyticsPreferences.edit().putBoolean("enabled_v3", enabled).putBoolean("enabled_v2", false).putBoolean("enabled", false).apply()
-            if (!enabled) analyticsPreferences.edit().remove("install_v2").apply()
-            analytics.setEnabled(enabled && !BuildConfig.DEBUG && Analytics.configured)
-            if (enabled) analytics.record(Event.SCREEN_VIEW, "settings")
-        },
-        analyticsTestTraffic = { analyticsPreferences.getBoolean("test_traffic", false) },
-        setAnalyticsTestTraffic = { analyticsPreferences.edit().putBoolean("test_traffic", it).apply() },
-        recordScreen = { if (!BuildConfig.DEBUG) analytics.record(Event.SCREEN_VIEW, it) },
     ) }
 
     /** Opens the official GenTV website from the satisfaction prompt. */

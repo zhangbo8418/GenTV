@@ -57,20 +57,6 @@ class SettingsScreenTest {
         assertTrue(opened)
     }
 
-    @Test fun analyticsIsOffByDefaultAndCanBeToggled() {
-        var enabled = false
-        compose.setContent { GenTVTheme { SettingsScreen(UpdateStatus.Idle, {}, {}, {}, onAnalyticsChanged = { enabled = it }, analyticsAvailable = true) } }
-        compose.onAllNodes(isToggleable())[0].performScrollTo().assertIsOff().performClick().assertIsOn()
-        assertTrue(enabled)
-        compose.onAllNodes(isToggleable())[0].performClick().assertIsOff()
-        assertFalse(enabled)
-    }
-
-    @Test fun buildsWithoutAnApiOfferNoStatistics() {
-        compose.setContent { GenTVTheme { SettingsScreen(UpdateStatus.Idle, {}, {}, {}, analyticsAvailable = false) } }
-        compose.onAllNodes(isToggleable()).assertCountEquals(0)
-    }
-
     @Test fun verifiedMetadataStartsDownloadInsteadOfOpeningWebsite() {
         val info = com.gentv.mobile.data.UpdateInfo("1.0.0", "https://api.gentv.app/tv/app.apk", 12, "a".repeat(64), 100)
         var downloaded = false

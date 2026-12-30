@@ -111,7 +111,6 @@ public class HomeSettingsActivity extends Activity implements HomeSetupFlow.Plat
             if (activeAttemptId != 0) {
                 finishVerified();
             } else {
-                home("already");
                 complete(R.string.home_already_default);
             }
         }
@@ -134,13 +133,11 @@ public class HomeSettingsActivity extends Activity implements HomeSetupFlow.Plat
     }
 
     /**
-     * Reports default_home=ok when the system Home picker launches MainActivity directly after the user picks
-     * GenTV ("Always"), bypassing HomeSettingsActivity.onActivityResult / onResume.
+     * Confirms the pending home setup when the system Home picker launches MainActivity directly after the user
+     * picks GenTV ("Always"), bypassing HomeSettingsActivity.onActivityResult / onResume.
      */
     static void confirmPendingHome(android.content.Context context) {
-        if (PENDING.confirmFromHome(SystemClock.elapsedRealtime(), () -> isDefaultHome(context))) {
-            ProductEvents.send(context, "default_home", "result", "ok");
-        }
+        PENDING.confirmFromHome(SystemClock.elapsedRealtime(), () -> isDefaultHome(context));
     }
 
     /** Pure helper for unit tests: true while an in-flight setup attempt is still inside its verification window. */
@@ -222,12 +219,10 @@ public class HomeSettingsActivity extends Activity implements HomeSetupFlow.Plat
         } catch (PackageManager.NameNotFoundException | RuntimeException unavailable) { return null; }
     }
 
-    private void home(String result) { ProductEvents.send(this, "default_home", "result", result); }
-
     private void advance() {
         switch (flow.advance()) {
-            case DEFAULT: home("already"); complete(R.string.home_already_default); break;
-            case UNAVAILABLE: home("unavailable"); showFallback(); break;
+            case DEFAULT: complete(R.string.home_already_default); break;
+            case UNAVAILABLE: showFallback(); break;
             default: break;
         }
     }
@@ -285,7 +280,7 @@ public class HomeSettingsActivity extends Activity implements HomeSetupFlow.Plat
         long attempt = activeAttemptId;
         activeAttemptId = 0;
         activeAttemptStartedAt = 0;
-        if (PENDING.consume(attempt)) home("ok");
+        PENDING.consume(attempt);
         complete(R.string.home_set_success);
     }
 
@@ -294,7 +289,7 @@ public class HomeSettingsActivity extends Activity implements HomeSetupFlow.Plat
         long attempt = activeAttemptId;
         activeAttemptId = 0;
         activeAttemptStartedAt = 0;
-        if (PENDING.consume(attempt)) home("not_verified");
+        PENDING.consume(attempt);
         showFallback();
     }
 

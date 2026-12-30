@@ -621,8 +621,6 @@ public class HomeKeyService extends AccessibilityService {
             startActivity(open.addFlags(flags));
             if (guardSource != null) {
                 DesktopGuard.noteReturnDispatched(guardSource);
-                ProductEvents.send(this, "desktop_guard", "action", "return_home",
-                        "source", guardSource, "result", "requested");
             }
         } catch (RuntimeException refused) {
             // Not only a missing Activity or permission: a fault inside the system's own launch code is rethrown
@@ -634,21 +632,11 @@ public class HomeKeyService extends AccessibilityService {
                     startActivity(direct.addFlags(flags));
                     if (guardSource != null) {
                         DesktopGuard.noteReturnDispatched(guardSource);
-                        ProductEvents.send(this, "desktop_guard", "action", "return_home",
-                                "source", guardSource, "result", "retry_requested");
                     }
                 } catch (RuntimeException unavailable) {
-                    if (guardSource != null) {
-                        ProductEvents.send(this, "desktop_guard", "action", "return_home",
-                                "source", guardSource, "result", "fail");
-                    }
                     android.util.Log.w("GenTV.Guard", "System declined the explicit Home Activity", unavailable);
                 }
             } else {
-                if (guardSource != null) {
-                    ProductEvents.send(this, "desktop_guard", "action", "return_home",
-                            "source", guardSource, "result", "fail");
-                }
                 android.util.Log.w("GenTV.Guard", "System declined the explicit Home Activity", refused);
             }
         }

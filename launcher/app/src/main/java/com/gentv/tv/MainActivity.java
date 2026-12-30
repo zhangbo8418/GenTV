@@ -2781,7 +2781,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         SharedPreferences choices = getSharedPreferences(Config.SETTINGS_NAME, MODE_PRIVATE);
         choices.edit().putInt(Config.COLUMNS_KEY, columns)
                 .putLong(Config.SETTINGS_REVISION_KEY, choices.getLong(Config.SETTINGS_REVISION_KEY, 0) + 1).apply();
-        ProductEvents.send(this, "setting_change", "key", "columns", "value", columns);
         // Focus the app in its new place and say what changed.
         pendingTile(key, false, getString(R.string.dock_grown, columns));
         getIntent().putExtra(EXTRA_FOCUS_REVISION, DesktopStore.revision(this));
@@ -3071,7 +3070,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     }
 
     private void startScreensaver(String trigger, String style) {
-        ProductEvents.send(this, "screensaver_start", "trigger", trigger, "style", style);
         // "Current wallpaper": Home itself steps back to the full-screen wallpaper until a key is pressed.
         if (ScreensaverIdle.STYLE_WALLPAPER.equals(style)) openWallpaperMode();
         else openScreensaver(ScreensaverIdle.STYLE_FLIP_CLOCK.equals(style));
@@ -4374,7 +4372,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         else finish();
     }
 
-    /** Home is only a stand-in until the user is unlocked (waitForUnlock); TvMetrics leaves it out of usage. */
+    /** Home is only a stand-in until the user is unlocked (waitForUnlock). */
     boolean waitingForUnlock() {
         return waitingForUnlock;
     }
@@ -5061,7 +5059,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      * vpn_pill the VPN app has its own pill, so this one always opens Wi-Fi settings.
      */
     private void openNetworkPill() {
-        ProductEvents.send(this, "top_bar", "item", "network");
         Intent i = vpnPill ? null : vpnAppIntent();
         if (i != null) open(i);
         else openSystemSettings(Settings.ACTION_WIFI_SETTINGS);
@@ -5079,7 +5076,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      * Android's VPN settings when the theme turned the library off.
      */
     private void openVpnPill() {
-        ProductEvents.send(this, "top_bar", "item", "vpn");
         Intent i = vpnAppIntent();
         if (i != null || !appLibraryEnabled) {
             if (i != null) open(i);
@@ -5116,7 +5112,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     private void openSystemSettings(String action) {
         if (childLock.showIfLocked()) return;
-        TvMetrics.action(this, "open_settings");
         SystemSettings.open(this, action);
     }
 
@@ -5257,7 +5252,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     private boolean open(Intent i) {
         if (childLock.showIfLocked()) return false;
-        TvMetrics.action(this, Intent.ACTION_MAIN.equals(i.getAction()) ? "launch_app" : "open_settings");
         try {
             startExternalActivity(i);
             return true;
@@ -5303,7 +5297,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             return;
         }
         if (childLock.showIfLocked()) return;
-        TvMetrics.action(this, "switch_input");
         HisenseFirmware.inputOpened();
         // A CEC device is a child input of its HDMI port; the vendor source number belongs to the port
         // (MiTV-MFFU0). Only that lookup uses the parent: the generic path below still opens the child.
@@ -5379,7 +5372,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     }
 
     private void showInputs(View entry) {
-        TvMetrics.action(this, "open_inputs");
         if (childLock.showIfLocked()) return;
         if (Build.VERSION.SDK_INT >= 21) showModernInputs(entry == null ? inputsAnchor() : entry);
         else showLegacyInputs();
@@ -5494,7 +5486,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         return DialogSlot.show(this, sourceInputsDialog,
                 GlassOptionsDialog.create(this, getText(R.string.inputs), labels, index -> {
                     if (childLock.showIfLocked()) return;
-                    TvMetrics.action(this, "switch_input");
                     if (!PhilipsHdmiSources.open(this, index + 1)) showInputUnavailable();
                 }));
     }
@@ -5697,7 +5688,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     /** top_menu: the gear's dropdown, standing in for the Inputs, Wi-Fi and Settings pills. */
     private void showTopMenu() {
-        ProductEvents.send(this, "menu_open", "menu", "top");
         View anchor = findViewById(R.id.btnSettings);
         View panel = getLayoutInflater().inflate(R.layout.popup_inputs, root, false);
         LinearLayout rows = panel.findViewById(R.id.rows);
@@ -5729,7 +5719,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     /** The header opens launcher settings directly; hold OK keeps the extra home actions available. */
     private void showSettingsMenu() {
-        ProductEvents.send(this, "menu_open", "menu", "settings");
         View anchor = findViewById(R.id.btnSettings);
         View panel = getLayoutInflater().inflate(R.layout.popup_inputs, root, false);
         LinearLayout rows = panel.findViewById(R.id.rows);
@@ -5742,7 +5731,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (SystemSettings.vendorIntent(this) != null) {
             addSettingsMenuRow(rows, popup, R.string.native_settings, () -> {
                 if (childLock.showIfLocked()) return;
-                TvMetrics.action(this, "open_settings");
                 if (!SystemSettings.tryLaunch(this, SystemSettings.vendorIntent(this), this::startExternalActivity)) {
                     Toast.makeText(this, R.string.not_available, Toast.LENGTH_SHORT).show();
                 }
@@ -5778,7 +5766,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     @Override
     public void onTileLongPress(int position, View card) {
         if (reordering) return;
-        ProductEvents.send(this, "menu_open", "menu", "tile");
         String key = adapter.keyAt(position);
         String pkg = adapter.packageAt(position);
         // Empty dock slots and the Default-home tile carry the launcher's own package: no menu for them.
@@ -5857,7 +5844,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      */
     void onFolderAppMenu(String folderKey, String folderLabel, String appKey, String appLabel, String pkg) {
         if (reordering || appKey == null || pkg == null) return;
-        ProductEvents.send(this, "menu_open", "menu", "folder_app");
         List<FolderSheet.Row> rows = new ArrayList<>();
         List<Runnable> actions = new ArrayList<>();
         // "Move out of folder" for the system apps folder too: the dock row below is the one called "Add to Home" in
@@ -5883,7 +5869,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         rows.add(new FolderSheet.Row(CompatApi.drawable(this, icon), true, getString(title), detail, destructive));
         String item = getResources().getResourceEntryName(title);
         actions.add(() -> {
-            ProductEvents.send(this, "menu_item", "item", item);
             action.run();
         });
     }
@@ -5932,7 +5917,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     /** The system apps folder's managing sheet: choose its apps, rename it, move it, or stop collecting system apps. */
     private void manageSystemFolder(View anchor) {
         if (reordering) return;
-        ProductEvents.send(this, "menu_open", "menu", "system_folder");
         String key = SystemFolder.key(this);
         String name = DesktopStore.name(this, key, getString(R.string.system_folder));
         int held = 0;
@@ -6116,7 +6100,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         String item = getResources().getResourceEntryName(title);
         row.setOnClickListener(v -> {
             popup.dismiss();
-            ProductEvents.send(this, "menu_item", "item", item);
             action.run();
         });
         // The OK-up after opening the menu must not activate its first row.
@@ -6131,7 +6114,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             pressed[0] = false;
             if (activate) {
                 popup.dismiss();
-                ProductEvents.send(this, "menu_item", "item", item);
                 action.run();
             }
             return true;

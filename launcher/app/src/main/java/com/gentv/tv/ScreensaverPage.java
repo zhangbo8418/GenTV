@@ -589,7 +589,6 @@ final class ScreensaverPage extends FrameLayout {
             Picture still = pictures.get(shown);
             AerialScreensaverActivity.setEntryFrame(still == null ? null : still.bitmap);
         }
-        ProductEvents.send(getContext(), "screensaver_start", "trigger", "preview", "style", shown.style);
         activity.startActivity(intent);
         ScreensaverActivity.enterTransition(activity);
     }
@@ -620,8 +619,6 @@ final class ScreensaverPage extends FrameLayout {
     /** A picture turns the screensaver on with its last start time; Off keeps that time for later. */
     private void choose(ScreensaverLook look) {
         if (look == active()) return;
-        ProductEvents.send(getContext(), "screensaver_setting", "style", look == ScreensaverLook.OFF ? "off" : look.style);
-        if (look.clock != null) ProductEvents.send(getContext(), "screensaver_setting", "clock_style", look.clock.key);
         SharedPreferences settings = settings();
         SharedPreferences.Editor edit = settings.edit();
         int current = minutes();
@@ -637,7 +634,6 @@ final class ScreensaverPage extends FrameLayout {
     }
 
     private void setMinutes(int minutes) {
-        ProductEvents.send(getContext(), "screensaver_setting", "minutes", minutes);
         SharedPreferences.Editor edit = settings().edit().putInt(KEY_LAST_MINUTES, minutes);
         // While it is off this only sets the time for later; choosing a picture turns the screensaver on.
         if (minutes() > 0) edit.putInt(ScreensaverIdle.MINUTES_KEY, minutes);
@@ -645,7 +641,6 @@ final class ScreensaverPage extends FrameLayout {
     }
 
     private void setBrightness(int step) {
-        ProductEvents.send(getContext(), "screensaver_setting", "clock_brightness", step);
         save(settings().edit().putInt(FlipClockStyle.BRIGHTNESS_KEY, step));
     }
 

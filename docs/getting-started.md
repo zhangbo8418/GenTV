@@ -96,7 +96,7 @@ Phone, with `JAVA_HOME` set to JDK 21 and `GENTV_HOME_JAVA_HOME` set to JDK 17:
 
 Output: `phone/app/build/outputs/apk/debug/app-debug.apk`, package `com.gentv.mobile.debug`. Without private signing configuration, the embedded TV APK is debug-signed. Android Debug certificates may differ across development machines. A Debug TV build cannot replace an official differently signed TV installation.
 
-Source builds have online updates, online wallpapers, feedback and statistics disabled unless an API base is explicitly configured. Local desktop operation and phone-to-TV ADB operations do not require the GenTV service. Self-hosting requires a trusted HTTPS endpoint, release manifests, APK hosting and any desired wallpaper media; see [server setup](../server/wallpaper/README.md). Release signing is a separate [release workflow](release.md).
+Source builds have online updates, online wallpapers and feedback disabled unless an API base is explicitly configured. Local desktop operation and phone-to-TV ADB operations do not require the GenTV service. Self-hosting requires a trusted HTTPS endpoint, release manifests, APK hosting and any desired wallpaper media; see [server setup](../server/wallpaper/README.md). Release signing is a separate [release workflow](release.md).
 
 ## Install the TV app from a USB drive
 
