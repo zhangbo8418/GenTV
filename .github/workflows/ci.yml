@@ -89,14 +89,21 @@ jobs:
       - run: cargo test --manifest-path server/Cargo.toml
       - run: cargo build --release --manifest-path server/Cargo.toml --target x86_64-unknown-linux-musl
       - run: cargo zigbuild --release --manifest-path server/Cargo.toml --target aarch64-unknown-linux-musl
+      - name: Build DSM CGI frontend
+        run: |
+          CC="zig cc -target x86_64-linux-musl" server/tools/build_ui_cgi.sh x86_64 server/pkg/ui/x86_64
+          CC="zig cc -target aarch64-linux-musl" server/tools/build_ui_cgi.sh aarch64 server/pkg/ui/aarch64
+          file server/pkg/ui/x86_64/*.cgi server/pkg/ui/aarch64/*.cgi
       - run: |
           python3 server/tools/build_spk.py \
             --binary server/target/x86_64-unknown-linux-musl/release/gentv-server \
             --apk server/pkg/client/gentv-tv.apk --apktool server/pkg/apktool \
+            --ui-dir server/pkg/ui/x86_64 \
             --arch x86_64 --out out/GenTVServer-3.7.39-synology-x86_64.spk
           python3 server/tools/build_spk.py \
             --binary server/target/aarch64-unknown-linux-musl/release/gentv-server \
             --apk server/pkg/client/gentv-tv.apk --apktool server/pkg/apktool \
+            --ui-dir server/pkg/ui/aarch64 \
             --arch aarch64 --out out/GenTVServer-3.7.39-synology-aarch64.spk
           cp server/target/x86_64-unknown-linux-musl/release/gentv-server out/gentv-server-x86_64
           cp server/target/aarch64-unknown-linux-musl/release/gentv-server out/gentv-server-aarch64

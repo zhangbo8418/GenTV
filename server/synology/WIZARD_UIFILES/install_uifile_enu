@@ -30,7 +30,7 @@
     "desc": "Installation notes",
     "subitems": [{
       "key": "wizard_install_ack",
-      "desc": "This package contains only the server, official APK template and signing tools. Use the admin console to sync official resources into the shared folder, or place them manually. When an external resource URL is configured, resource requests are redirected with HTTP 302.",
+      "desc": "This package contains only the server, DSM-embedded admin UI (CGI authenticated), official APK template and signing tools. Open the GenTV Server desktop icon after installation to sync official resources into the shared folder or place them manually. When an external resource URL is configured, resource requests are redirected with HTTP 302. Users can open http://NAS:port/ for the APK download page.",
       "defaultValue": true
     }]
   }]

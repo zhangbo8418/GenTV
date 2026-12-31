@@ -18,6 +18,15 @@ OFFICIAL_API="${wizard_official_api:-https://api.gentv.app/tv}"
 EXTERNAL_URL="${wizard_external_resource_url:-}"
 DATA_DIR="${wizard_data_dir:-/volume1/GenTV}"
 
+# Default port for the DSM CGI proxy (webman user); start-stop-status refreshes it.
+printf '%s\n' "${PORT}" > "${PACKAGE_VAR}/ui-port.txt"
+chmod 644 "${PACKAGE_VAR}/ui-port.txt"
+if [ -d "${TARGET}/ui" ]; then
+  chmod 755 "${TARGET}/ui" 2>/dev/null || true
+  chmod 755 "${TARGET}/ui"/*.cgi 2>/dev/null || true
+  chmod 644 "${TARGET}/ui"/*.html "${TARGET}/ui"/*.js "${TARGET}/ui"/*.css "${TARGET}/ui"/*.txt 2>/dev/null || true
+fi
+
 # Prepare the shared resource directory; fall back to the package var directory
 # if the chosen volume does not exist or is not writable.
 if ! mkdir -p "${DATA_DIR}/wallpapers" "${DATA_DIR}/extensions" "${DATA_DIR}/releases" \

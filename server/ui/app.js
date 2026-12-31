@@ -1,0 +1,222 @@
+/* GenTV Server 管理台前端（静态文件，通过 DSM CGI proxy.cgi 访问 Rust 后端 API） */
+(function () {
+    'use strict';
+
+    // /webman/3rdparty/GenTVServer/index.cgi -> /webman/3rdparty/GenTVServer/
+    var BASE = window.location.pathname.replace(/[^/]*$/, '');
+    var PROXY = BASE + 'proxy.cgi';
+
+    var cfg = {};
+    var bakeTimer = null;
+    var syncTimer = null;
+    var toastTimer = null;
+
+    function $(id) { return document.getElementById(id); }
+
+    function api(path, options) {
+        return fetch(PROXY + path, options || {});
+    }
+
+    function notify(text, kind) {
+        var el = $('toast');
+        el.textContent = text;
+        el.className = 'toast show' + (kind === false ? ' err' : kind === true ? ' ok' : '');
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () { el.className = 'toast'; }, 4200);
+    }
+
+    function setConn(ok, text) {
+        var el = $('conn-pill');
+        el.className = 'pill ' + (ok ? 'ok' : 'err');
+        el.innerHTML = '<i></i>' + (text || (ok ? '已连接' : '连接失败'));
+    }
+
+    var TABS = {
+        server: ['服务器配置', '设置协议、端口、服务器地址与共享资源目录。'],
+        sync: ['官方资源同步', '从官方 API 下载壁纸、Gen 扩展、应用图标与更新清单到共享目录。'],
+        external: ['外部资源 302', '留空使用共享目录；填写外部地址后资源请求 302 跳转。'],
+        apk: ['APK 生成与签名', '将服务器地址写入官方 APK 模板并重签，供电视安装。'],
+        status: ['运行状态', '当前服务监听地址、共享目录与资源统计。']
+    };
+
+    function switchTab(name) {
+        document.querySelectorAll('.nav-item').forEach(function (b) {
+            b.classList.toggle('active', b.dataset.tab === name);
+        });
+        document.querySelectorAll('.tab').forEach(function (t) {
+            t.classList.toggle('active', t.id === 'tab-' + name);
+        });
+        if (TABS[name]) {
+            $('page-title').textContent = TABS[name][0];
+            $('page-desc').textContent = TABS[name][1];
+        }
+    }
+
+    function fill(s) {
+        cfg = s || {};
+        ['protocol', 'port', 'host', 'public_base_url', 'data_dir', 'official_api',
+            'external_resource_url', 'apk_bake_url'].forEach(function (k) {
+                var el = $(k);
+                if (el) el.value = cfg[k] == null ? '' : cfg[k];
+            });
+        if (cfg.public_page) {
+            $('public-page-link').href = cfg.public_page;
+        }
+    }
+
+    function load() {
+        api('/api/admin/config').then(function (r) { return r.json(); }).then(function (d) {
+            if (!d.ok) throw new Error(d.error || '加载失败');
+            setConn(true, '已连接');
+            fill(d.settings);
+            var fp = d.signing.fingerprint;
+            $('fingerprint').textContent = fp ? fp.slice(0, 16) + '…' : '未生成';
+            $('fingerprint').className = 'badge ' + (fp ? 'ok' : 'err');
+            $('signing-hint').textContent = d.signing.has_apksigner
+                ? '使用 apksigner 签名（v1 + v2 + v3）'
+                : '仅 SignApk 签名（v1）';
+            $('download-apk').href = PROXY + '/api/admin/apk/download';
+            if (d.apk.ready) {
+                $('download-apk').style.display = 'inline-flex';
+                $('bake-msg').textContent = '已生成 · ' + (d.apk.size / 1048576).toFixed(1) +
+                    ' MB · 写入地址 ' + (d.apk.baked_url || '未知');
+            }
+            renderStatus(d.status);
+            pollBake(d.apk.bake);
+            pollSync(d.sync);
+        }).catch(function (e) {
+            setConn(false, '连接失败');
+            notify(e.message || '加载失败', false);
+        });
+    }
+
+    function saveConfig() {
+        var body = {
+            protocol: $('protocol').value,
+            port: Number($('port').value),
+            host: $('host').value.trim(),
+            public_base_url: $('public_base_url').value.trim(),
+            data_dir: $('data_dir').value.trim(),
+            official_api: $('official_api').value.trim(),
+            external_resource_url: $('external_resource_url').value.trim(),
+            apk_bake_url: $('apk_bake_url').value.trim()
+        };
+        api('/api/admin/config', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+        }).then(function (r) { return r.json(); }).then(function (d) {
+            if (!d.ok) { notify(d.error || '保存失败', false); return; }
+            fill(d.settings);
+            notify('配置已保存' +
+                (d.restart_required ? '；端口或共享目录已变更，请重启套件' : '') +
+                (d.bake && d.bake.running ? '，正在后台更新 APK' : ''));
+            pollBake(d.bake);
+        }).catch(function (e) { notify(e.message || '保存失败', false); });
+    }
+
+    function startSync() {
+        $('sync-btn').disabled = true;
+        api('/api/admin/sync/start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ official_api: $('official_api').value.trim() })
+        }).then(function (r) { return r.json(); }).then(function (d) {
+            if (!d.ok) { $('sync-btn').disabled = false; notify(d.error || '同步启动失败', false); return; }
+            notify('已开始同步官方资源');
+            pollSync(d.sync);
+        }).catch(function (e) { $('sync-btn').disabled = false; notify(e.message || '同步启动失败', false); });
+    }
+
+    function pollSync(s) {
+        if (syncTimer) { clearInterval(syncTimer); syncTimer = null; }
+        if (!s) return;
+        function upd(x) {
+            $('sync-bar').style.width = (x.percent || 0) + '%';
+            $('sync-msg').textContent = (x.phase || 'idle') + ' · ' + (x.message || '');
+            if (x.running) return;
+            $('sync-btn').disabled = false;
+            if (x.phase === 'done') notify(x.message || '资源同步完成');
+            else if (x.phase === 'error') notify(x.message || '同步失败', false);
+        }
+        upd(s);
+        if (s.running) {
+            syncTimer = setInterval(function () {
+                api('/api/admin/sync/status').then(function (r) { return r.json(); })
+                    .then(function (d) { upd(d.sync); }).catch(function () { });
+            }, 1500);
+        }
+    }
+
+    function generateSigning() {
+        api('/api/admin/signing/generate', { method: 'POST' })
+            .then(function (r) { return r.json(); }).then(function (d) {
+                if (!d.ok) { notify(d.error || '生成失败', false); return; }
+                notify('签名密钥已生成，证书 SHA-256：' + d.fingerprint);
+                load();
+            }).catch(function (e) { notify(e.message || '生成失败', false); });
+    }
+
+    function bakeApk() {
+        api('/api/admin/apk/bake', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: $('apk_bake_url').value.trim() })
+        }).then(function (r) { return r.json(); }).then(function (d) {
+            if (!d.ok) { notify(d.error || '启动失败', false); return; }
+            notify('已开始生成 APK');
+            pollBake(d.bake);
+        }).catch(function (e) { notify(e.message || '启动失败', false); });
+    }
+
+    function testExternal() {
+        api('/api/admin/external/test').then(function (r) { return r.json(); })
+            .then(function (d) { notify(d.message || '测试完成', !!d.ok); })
+            .catch(function (e) { notify(e.message || '测试失败', false); });
+    }
+
+    function pollBake(b) {
+        if (bakeTimer) { clearInterval(bakeTimer); bakeTimer = null; }
+        if (!b) return;
+        function upd(x) {
+            $('bake-bar').style.width = (x.percent || 0) + '%';
+            $('bake-msg').textContent = (x.phase || 'idle') + ' · ' + (x.message || '');
+            if (x.running) return;
+            if (x.phase === 'done') { notify('APK 生成完成'); load(); }
+            else if (x.phase === 'error') notify(x.error || x.message || '生成失败', false);
+        }
+        upd(b);
+        if (b.running) {
+            bakeTimer = setInterval(function () {
+                api('/api/admin/apk/status').then(function (r) { return r.json(); })
+                    .then(function (d) { upd(d.bake); }).catch(function () { });
+            }, 1500);
+        }
+    }
+
+    function renderStatus(s) {
+        if (!s) return;
+        var rows = [
+            ['监听地址', s.listen],
+            ['对外 API', s.api_base],
+            ['APK 写入地址', s.apk_bake_url],
+            ['共享资源目录', s.data_dir],
+            ['官方 API', s.official_api],
+            ['外部资源地址', s.external_resource_url || '（未设置，使用共享目录）'],
+            ['媒体文件', s.media_files],
+            ['扩展文件', s.extension_files],
+            ['用户下载页', s.public_page || ''],
+            ['进程 PID', s.pid]
+        ];
+        $('status-table').innerHTML = rows.map(function (row) {
+            var v = String(row[1] == null ? '' : row[1]).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+            return '<tr><td>' + row[0] + '</td><td><code>' + v + '</code></td></tr>';
+        }).join('');
+    }
+
+    document.querySelectorAll('.nav-item').forEach(function (b) {
+        b.addEventListener('click', function () { switchTab(b.dataset.tab); });
+    });
+
+    load();
+})();

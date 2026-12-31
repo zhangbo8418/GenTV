@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>GenTV Server 管理台</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+    <div class="app">
+        <aside class="sidebar">
+            <div class="brand">
+                <div class="brand-logo">
+                    <svg viewBox="0 0 48 48" aria-hidden="true">
+                        <rect x="4" y="8" width="40" height="28" rx="6" fill="currentColor" opacity=".16" />
+                        <rect x="9" y="13" width="30" height="18" rx="3" fill="none" stroke="currentColor"
+                            stroke-width="2.5" />
+                        <path d="M21 18.5v7l6-3.5z" fill="currentColor" />
+                        <path d="M17 40h14" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" />
+                    </svg>
+                </div>
+                <div>
+                    <h1>GenTV Server</h1>
+                    <span>自托管管理台</span>
+                </div>
+            </div>
+            <nav class="nav">
+                <button class="nav-item active" data-tab="server">
+                    <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16" /></svg>服务器配置
+                </button>
+                <button class="nav-item" data-tab="sync">
+                    <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6" /></svg>官方资源同步
+                </button>
+                <button class="nav-item" data-tab="external">
+                    <svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.5 1.5M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.5-1.5" /></svg>外部资源 302
+                </button>
+                <button class="nav-item" data-tab="apk">
+                    <svg viewBox="0 0 24 24"><path d="M12 3v12m0 0l-4-4m4 4l4-4M5 21h14" /></svg>APK 生成与签名
+                </button>
+                <button class="nav-item" data-tab="status">
+                    <svg viewBox="0 0 24 24"><path d="M4 19V5m0 14h16M8 15l3-4 3 2 5-6" /></svg>运行状态
+                </button>
+            </nav>
+            <div class="sidebar-foot">
+                <a id="public-page-link" href="#" target="_blank" rel="noopener">打开用户下载页 ↗</a>
+                <span>Rust 后端 · 前后端分离</span>
+            </div>
+        </aside>
+
+        <main class="main">
+            <header class="topbar">
+                <div>
+                    <h2 id="page-title">服务器配置</h2>
+                    <p id="page-desc">设置协议、端口、服务器地址与共享资源目录。</p>
+                </div>
+                <div class="topbar-right">
+                    <span class="pill" id="conn-pill"><i></i>连接中</span>
+                </div>
+            </header>
+
+            <div class="content">
+                <section class="tab active" id="tab-server">
+                    <div class="card">
+                        <h3>监听与对外地址</h3>
+                        <p class="desc">这些信息决定电视端如何访问本服务，也会写入生成的 APK。</p>
+                        <div class="field">
+                            <label for="protocol">协议</label>
+                            <div>
+                                <select id="protocol">
+                                    <option value="http">http</option>
+                                    <option value="https">https</option>
+                                </select>
+                                <div class="hint">内网部署选 http；有反向代理证书时选 https。</div>
+                            </div>
+                        </div>
+                        <div class="field">
+                            <label for="port">监听端口</label>
+                            <div>
+                                <input id="port" type="number" min="1" max="65535" placeholder="18765">
+                                <div class="hint">修改端口后需重启套件生效。</div>
+                            </div>
+                        </div>
+                        <div class="field">
+                            <label for="host">服务器地址</label>
+                            <div>
+                                <input id="host" placeholder="192.168.1.10 或 gentv.example.com">
+                                <div class="hint">电视可访问的地址，不含协议和端口。</div>
+                            </div>
+                        </div>
+                        <div class="field">
+                            <label for="public_base_url">对外 API 地址（可选）</label>
+                            <div>
+                                <input id="public_base_url" placeholder="留空自动由协议 + 地址 + 端口生成">
+                                <div class="hint">经反向代理访问时填写完整地址，例如 https://gentv.example.com/tv/</div>
+                            </div>
+                        </div>
+                        <div class="field">
+                            <label for="data_dir">共享资源目录</label>
+                            <div>
+                                <input id="data_dir" placeholder="/volume1/GenTV">
+                                <div class="hint">目录结构：<code>wallpapers/</code>、<code>extensions/</code>、<code>releases/</code>、<code>app-icons/</code>、<code>state/</code>。改动后需重启套件生效，也可以直接手动把资源放进去。</div>
+                            </div>
+                        </div>
+                        <div class="actions">
+                            <button class="btn primary" onclick="saveConfig()">保存配置并更新 APK</button>
+                        </div>
+                    </div>
+                </section>
+
+                <section class="tab" id="tab-sync">
+                    <div class="card">
+                        <h3>从官方 API 同步资源</h3>
+                        <p class="desc">一键下载官方壁纸、Gen 扩展（含截图与 APK）、应用图标与更新清单到共享目录；已存在的文件会自动跳过。</p>
+                        <div class="field">
+                            <label for="official_api">官方 API 地址</label>
+                            <div>
+                                <input id="official_api" placeholder="https://api.gentv.app/tv">
+                                <div class="hint">默认 <code>https://api.gentv.app/tv/</code>，也可以填写自己的镜像地址。</div>
+                            </div>
+                        </div>
+                        <div class="actions">
+                            <button class="btn ghost" onclick="saveConfig()">保存地址</button>
+                            <button class="btn primary" id="sync-btn" onclick="startSync()">立即同步官方资源</button>
+                        </div>
+                        <div class="progress"><div id="sync-bar"></div></div>
+                        <div class="status-line" id="sync-msg">空闲</div>
+                    </div>
+                </section>
+
+                <section class="tab" id="tab-external">
+                    <div class="card">
+                        <h3>外部资源地址（302 跳转）</h3>
+                        <p class="desc">留空时直接用共享目录提供资源；填写外部地址后，所有资源请求会像 tvbox-repo 一样 302 跳转到该地址，节省 NAS 带宽。</p>
+                        <div class="field">
+                            <label for="external_resource_url">外部资源地址</label>
+                            <div>
+                                <input id="external_resource_url"
+                                    placeholder="留空 = 使用共享目录，例如 http://192.168.1.20:5246/d/GenTV">
+                                <div class="hint">例如官方 API <code>https://api.gentv.app/tv</code>，或指向共享目录的 Alist 直链 <code>http://192.168.1.20:5246/d/GenTV</code>。请求 <code>/tv/wallpapers/x.mp4</code> 将 302 到 <code>.../wallpapers/x.mp4</code>（extensions / releases / app-icons 同理）。</div>
+                            </div>
+                        </div>
+                        <div class="actions">
+                            <button class="btn ghost" onclick="testExternal()">测试连通性</button>
+                            <button class="btn primary" onclick="saveConfig()">保存配置</button>
+                        </div>
+                    </div>
+                </section>
+
+                <section class="tab" id="tab-apk">
+                    <div class="card">
+                        <h3>APK 生成与签名</h3>
+                        <p class="desc">把服务器地址写入官方 APK 模板并重新签名，电视安装后即可直连本服务端，其余官方功能保持不变。</p>
+                        <div class="field">
+                            <label for="apk_bake_url">写入 APK 的地址</label>
+                            <div>
+                                <input id="apk_bake_url" placeholder="留空则使用对外 API 地址">
+                                <div class="hint">例如 <code>http://192.168.1.10:18765/tv/</code>。</div>
+                            </div>
+                        </div>
+                        <div class="field">
+                            <label>签名证书</label>
+                            <div>
+                                <span id="fingerprint" class="badge">未生成</span>
+                                <div class="hint" id="signing-hint">首次使用请先生成签名密钥；更新清单的签名校验将与之匹配。</div>
+                            </div>
+                        </div>
+                        <div class="actions">
+                            <button class="btn ghost" onclick="generateSigning()">生成签名密钥</button>
+                            <button class="btn primary" onclick="bakeApk()">生成 APK</button>
+                            <a class="btn success" id="download-apk" href="#" style="display:none">下载 APK</a>
+                        </div>
+                        <div class="progress"><div id="bake-bar"></div></div>
+                        <div class="status-line" id="bake-msg">空闲</div>
+                    </div>
+                </section>
+
+                <section class="tab" id="tab-status">
+                    <div class="card">
+                        <h3>运行状态</h3>
+                        <table class="kv" id="status-table"></table>
+                    </div>
+                </section>
+            </div>
+        </main>
+    </div>
+
+    <div id="toast" class="toast"></div>
+    <script src="app.js"></script>
+</body>
+
+</html>

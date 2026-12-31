@@ -69,10 +69,10 @@ def build(args):
         (pkg / 'scripts').mkdir(parents=True)
         (pkg / 'conf').mkdir(parents=True)
         (pkg / 'WIZARD_UIFILES').mkdir(parents=True)
-        (pkg / 'app' / 'images').mkdir(parents=True)
         (inner / 'bin').mkdir(parents=True)
         (inner / 'etc').mkdir(parents=True)
         (inner / 'client').mkdir(parents=True)
+        (inner / 'ui').mkdir(parents=True)
 
         # Payload: Rust binary, official APK template and signer tooling only.
         # Official resources are never bundled; they belong to the shared folder.
@@ -90,11 +90,30 @@ def build(args):
             shutil.copytree(apktool, inner / 'apktool', symlinks=False)
         (inner / 'etc' / 'GenTVServer.env.default').write_text(
             'GENTV_PORT=18765\nGENTV_DATA_DIR=/volume1/GenTV\n', encoding='utf-8')
+
+        # Static admin frontend served by DSM webman at /webman/3rdparty/GenTVServer/.
+        # index.cgi authenticates the DSM session, proxy.cgi forwards API calls to
+        # the Rust backend on 127.0.0.1:<port>.
+        ui_src = ROOT / 'ui'
+        for name in ('Main.js', 'gettoken.html', 'index.html', 'style.css', 'app.js'):
+            src = ui_src / name
+            if not src.is_file():
+                raise SystemExit(f'UI file not found: {src}')
+            shutil.copy2(src, inner / 'ui' / name)
+        ui_bin = args.ui_dir or (ROOT / 'pkg' / 'ui' / arch)
+        for name in ('index.cgi', 'proxy.cgi'):
+            src = ui_bin / name
+            if not src.is_file():
+                raise SystemExit(f'CGI binary not found: {src} (run server/tools/build_ui_cgi.sh {arch} {ui_bin})')
+            shutil.copy2(src, inner / 'ui' / name)
+            os.chmod(inner / 'ui' / name, 0o755)
+        (inner / 'ui' / 'port.txt').write_text('18765\n', encoding='utf-8')
+        os.chmod(inner / 'ui' / 'port.txt', 0o644)
         if args.data:
             shutil.copytree(args.data, inner / 'data', symlinks=False)
 
         # Metadata from template
-        for folder in ('scripts', 'conf', 'WIZARD_UIFILES', 'app'):
+        for folder in ('scripts', 'conf', 'WIZARD_UIFILES'):
             src = TEMPLATE / folder
             for item in sorted(src.rglob('*')):
                 if item.is_file():
@@ -107,22 +126,6 @@ def build(args):
         icon_src = args.icon or ROOT.parent / 'launcher' / 'app' / 'src' / 'main' / 'res' / 'mipmap-nodpi' / 'ic_launcher.png'
         make_icon(icon_src, pkg / 'PACKAGE_ICON.PNG', 72)
         make_icon(icon_src, pkg / 'PACKAGE_ICON_256.PNG', 256)
-        for s in (16, 24, 32, 48, 64, 72, 128, 256):
-            make_icon(icon_src, pkg / 'app' / 'images' / f'gentv-{s}.png', s)
-        (pkg / 'app' / 'config').write_text('''{
-    ".url": {
-        "SYNO.SDS.GenTVServer.Application": {
-            "title": "GenTV 服务端",
-            "desc": "GenTV 服务端 Web 管理台",
-            "icon": "images/gentv-{0}.png",
-            "type": "url",
-            "protocol": "http",
-            "port": "18765",
-            "allUsers": false
-        }
-    }
-}
-''', encoding='utf-8')
 
         # Uncompressed inner tarball (same layout as official Synology packages / KOTV SPK)
         tgz = pkg / 'package.tgz'
@@ -136,14 +139,14 @@ def build(args):
         info = f'''package="GenTVServer"
 version="{version}"
 displayname="GenTV Server"
-description="GenTV 独立 Rust 服务端：Web 配置管理台（端口/协议/服务器地址/官方 API 同步/外部资源 302）、共享资源目录、官方 APK 模板与签名生成、分享码、统计报表与定时备份。"
+description="GenTV 独立 Rust 服务端：DSM 内嵌管理台（CGI 认证 + 前后端分离）、共享资源目录、官方 API 一键同步、外部资源 302、APK 模板与签名生成、用户下载页。"
 arch="{ARCHES[arch]}"
 maintainer="GenTV"
 maintainer_url="https://github.com/zhangbo8418/GenTV"
 os_min_ver="7.0-40000"
 reloadui="yes"
-dsmuidir="app"
-dsmappname="SYNO.SDS.GenTVServer.Application"
+dsmuidir="ui"
+dsmappname="SYNO.SDS.GenTVServer.Instance"
 startable="yes"
 changelog="GenTV Rust standalone server {version}."
 extractsize={extractsize}
@@ -170,4 +173,6 @@ if __name__ == '__main__':
     p.add_argument('--icon', type=Path)
     p.add_argument('--apk', type=Path)
     p.add_argument('--apktool', type=Path)
+    p.add_argument('--ui-dir', type=Path,
+                   help='directory with prebuilt index.cgi/proxy.cgi (default: server/pkg/ui/<arch>)')
     build(p.parse_args())

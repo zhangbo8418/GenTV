@@ -29,7 +29,10 @@ fn handle(
     st: &AppState, method: &Method, path: &str, query: &str, headers: &HeaderMap,
     body: &[u8], peer: &str, agent: &str,
 ) -> Response<Body> {
-    if let Some(resp) = crate::admin::handle(st, method, path, query, headers, body) {
+    if let Some(resp) = crate::public::handle(st, method, path) {
+        return resp;
+    }
+    if let Some(resp) = crate::admin::handle(st, method, path, query, headers, body, peer) {
         return resp;
     }
     if path == "/tv/share-codes" || path.starts_with("/tv/share-codes/") {

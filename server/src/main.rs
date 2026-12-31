@@ -8,6 +8,7 @@ mod http;
 mod location;
 mod mobile;
 mod ops;
+mod public;
 mod rate_limit;
 mod report;
 mod share_codes;

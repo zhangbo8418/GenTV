@@ -56,6 +56,14 @@ do_start() {
   mkdir -p "${DATA_DIR}/wallpapers" "${DATA_DIR}/extensions" "${DATA_DIR}/releases" \
     "${DATA_DIR}/app-icons" "${DATA_DIR}/state"
 
+  # The DSM CGI proxy (webman user) reads the backend port from a world-readable file.
+  printf '%s\n' "${PORT}" > "${PACKAGE_VAR}/ui-port.txt" 2>/dev/null || true
+  chmod 644 "${PACKAGE_VAR}/ui-port.txt" 2>/dev/null || true
+  if [ -d "${TARGET}/ui" ]; then
+    printf '%s\n' "${PORT}" > "${TARGET}/ui/port.txt" 2>/dev/null || true
+    chmod 644 "${TARGET}/ui/port.txt" 2>/dev/null || true
+  fi
+
   export PORT
   export GENTV_PORT="${PORT}"
   export GENTV_DATA_DIR="${DATA_DIR}"
