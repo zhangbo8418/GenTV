@@ -74,7 +74,10 @@ def build(args):
         # Payload: Rust binary, official APK template, signer tooling and optional official assets.
         shutil.copy2(binary, inner / 'bin' / 'gentv-server')
         os.chmod(inner / 'bin' / 'gentv-server', 0o755)
-        apk = args.apk or (ROOT.parent / 'launcher' / 'app' / 'build' / 'outputs' / 'apk' / 'debug' / 'app-debug.apk')
+        default_apk = ROOT / 'pkg' / 'client' / 'gentv-tv.apk'
+        if not default_apk.is_file():
+            default_apk = ROOT.parent / 'launcher' / 'app' / 'build' / 'outputs' / 'apk' / 'debug' / 'app-debug.apk'
+        apk = args.apk or default_apk
         if not apk.is_file():
             raise SystemExit(f'APK template not found: {apk}')
         shutil.copy2(apk, inner / 'client' / 'gentv-tv.apk')

@@ -92,9 +92,11 @@ jobs:
       - run: |
           python3 server/tools/build_spk.py \
             --binary server/target/x86_64-unknown-linux-musl/release/gentv-server \
+            --apk server/pkg/client/gentv-tv.apk --apktool server/pkg/apktool \
             --arch x86_64 --out out/gentv-server-3.7.39-synology-x86_64.spk
           python3 server/tools/build_spk.py \
             --binary server/target/aarch64-unknown-linux-musl/release/gentv-server \
+            --apk server/pkg/client/gentv-tv.apk --apktool server/pkg/apktool \
             --arch aarch64 --out out/gentv-server-3.7.39-synology-aarch64.spk
           cp server/target/x86_64-unknown-linux-musl/release/gentv-server out/gentv-server-x86_64
           cp server/target/aarch64-unknown-linux-musl/release/gentv-server out/gentv-server-aarch64
