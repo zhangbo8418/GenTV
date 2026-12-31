@@ -81,7 +81,8 @@ jobs:
           path: server/pkg/client
       - run: |
           mv server/pkg/client/app-debug.apk server/pkg/client/gentv-tv.apk
-          SIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner.jar | sort | tail -n 1)"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SIGNER="$(find "$SDK/build-tools" -name apksigner.jar | sort | tail -n 1)"
           test -n "$SIGNER"
           mkdir -p server/pkg/apktool
           cp "$SIGNER" server/pkg/apktool/apksigner.jar
