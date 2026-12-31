@@ -1,40 +1,53 @@
 #!/bin/sh
 set -eu
-PACKAGE="gentv-server"
+PACKAGE="GenTVServer"
 PACKAGE_DIR="/var/packages/${PACKAGE}"
 TARGET="${PACKAGE_DIR}/target"
 PACKAGE_VAR="${PACKAGE_DIR}/var"
 PACKAGE_ETC="${PACKAGE_DIR}/etc"
-mkdir -p "${PACKAGE_VAR}/state" "${PACKAGE_VAR}/backups" "${PACKAGE_DIR}/tmp" "${PACKAGE_ETC}"
+SETTINGS="${PACKAGE_VAR}/settings.json"
+
+mkdir -p "${PACKAGE_VAR}/backups" "${PACKAGE_DIR}/tmp" "${PACKAGE_ETC}"
 chmod 755 "${TARGET}/bin/gentv-server"
 
 PORT="${wizard_port:-18765}"
 PROTOCOL="${wizard_protocol:-http}"
 HOST="${wizard_host:-127.0.0.1}"
-RES_MODE="${wizard_resource_mode:-local}"
-ALIST_URL="${wizard_alist_url:-}"
 PUBLIC_URL="${wizard_public_base_url:-${PROTOCOL}://${HOST}:${PORT}/tv/}"
+OFFICIAL_API="${wizard_official_api:-https://api.gentv.app/tv}"
+EXTERNAL_URL="${wizard_external_resource_url:-}"
+DATA_DIR="${wizard_data_dir:-/volume1/GenTV}"
+
+# Prepare the shared resource directory; fall back to the package var directory
+# if the chosen volume does not exist or is not writable.
+if ! mkdir -p "${DATA_DIR}/wallpapers" "${DATA_DIR}/extensions" "${DATA_DIR}/releases" \
+    "${DATA_DIR}/app-icons" "${DATA_DIR}/state" 2>/dev/null; then
+  DATA_DIR="${PACKAGE_VAR}/shared"
+  mkdir -p "${DATA_DIR}/wallpapers" "${DATA_DIR}/extensions" "${DATA_DIR}/releases" \
+    "${DATA_DIR}/app-icons" "${DATA_DIR}/state"
+fi
 
 # Persist wizard values as the initial admin settings; upgrades keep existing settings.json.
-if [ ! -f "${PACKAGE_VAR}/state/settings.json" ]; then
-  cat > "${PACKAGE_VAR}/state/settings.json" <<EOF
+if [ ! -f "${SETTINGS}" ]; then
+  cat > "${SETTINGS}" <<EOF
 {
   "protocol": "${PROTOCOL}",
   "port": ${PORT},
   "host": "${HOST}",
   "public_base_url": "${PUBLIC_URL}",
-  "resource_mode": "${RES_MODE}",
-  "alist_url": "${ALIST_URL}",
-  "alist_path": "/GenTV",
+  "data_dir": "${DATA_DIR}",
+  "official_api": "${OFFICIAL_API}",
+  "external_resource_url": "${EXTERNAL_URL}",
   "apk_bake_url": ""
 }
 EOF
-  chmod 600 "${PACKAGE_VAR}/state/settings.json"
+  chmod 600 "${SETTINGS}"
 fi
 
 {
+  echo "GENTV_SETTINGS_FILE=${SETTINGS}"
+  echo "GENTV_DATA_DIR=${DATA_DIR}"
   echo "GENTV_PORT=${PORT}"
-  echo "PUBLIC_BASE_URL=${PUBLIC_URL}"
-} > "${PACKAGE_ETC}/gentv-server.env"
-chmod 600 "${PACKAGE_ETC}/gentv-server.env"
+} > "${PACKAGE_ETC}/GenTVServer.env"
+chmod 600 "${PACKAGE_ETC}/GenTVServer.env"
 exit 0

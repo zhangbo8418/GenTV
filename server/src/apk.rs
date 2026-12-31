@@ -295,7 +295,6 @@ pub fn generate_signing(paths: &Paths, settings: &Settings) -> Result<Value, Str
         "-name", "gentv", "-passout", &format!("pass:{pass}")])?;
     let _ = std::fs::remove_file(&key_pem);
     let fp = cert_fingerprint(&cert)?;
-    let _ = atomic_write(&paths.marker(), b"", 0o644);
     Ok(json!({ "ok": true, "fingerprint": fp, "keystore": ks.to_string_lossy(), "certificate": cert.to_string_lossy() }))
 }
 
@@ -323,7 +322,7 @@ pub fn baked_info(paths: &Paths) -> (bool, u64, String) {
 
 /// Silent startup bake so the downloadable APK matches the saved server address.
 pub fn bake_if_configured(paths: &Paths, settings: &Settings, job: &BakeJob) {
-    if !paths.can_bake(settings) { return; }
+    if !paths.can_bake(settings) || !paths.keystore(settings).is_file() { return; }
     let url = settings.api_base();
     let (ready, _, prev) = baked_info(paths);
     if ready && prev == url { return; }

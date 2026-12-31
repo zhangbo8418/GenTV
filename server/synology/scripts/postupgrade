@@ -1,9 +1,9 @@
 #!/bin/sh
 set -eu
-PACKAGE="gentv-server"
+PACKAGE="GenTVServer"
 PACKAGE_DIR="/var/packages/${PACKAGE}"
 TARGET="${PACKAGE_DIR}/target"
 PACKAGE_VAR="${PACKAGE_DIR}/var"
-mkdir -p "${PACKAGE_VAR}/state" "${PACKAGE_VAR}/backups" "${PACKAGE_ETC:-${PACKAGE_DIR}/etc}"
+mkdir -p "${PACKAGE_VAR}/backups" "${PACKAGE_DIR}/etc"
 chmod 755 "${TARGET}/bin/gentv-server"
 exit 0

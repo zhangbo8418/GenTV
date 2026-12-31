@@ -14,6 +14,7 @@ mod share_codes;
 mod settings;
 mod state;
 mod stats;
+mod sync;
 #[cfg(test)]
 mod tests;
 mod update;

@@ -4,7 +4,10 @@
 Usage:
   python3 server/tools/build_spk.py \
       --binary server/target/x86_64-unknown-linux-musl/release/gentv-server \
-      --arch x86_64 --data server/data --out out/gentv-server-3.7.39-x86_64.spk
+      --arch x86_64 --out out/GenTVServer-3.7.39-x86_64.spk
+
+The SPK never bundles official media resources by default; they live in a shared
+folder (e.g. /volume1/GenTV) and are fetched by the admin console sync button.
 """
 import argparse
 import hashlib
@@ -71,7 +74,8 @@ def build(args):
         (inner / 'etc').mkdir(parents=True)
         (inner / 'client').mkdir(parents=True)
 
-        # Payload: Rust binary, official APK template, signer tooling and optional official assets.
+        # Payload: Rust binary, official APK template and signer tooling only.
+        # Official resources are never bundled; they belong to the shared folder.
         shutil.copy2(binary, inner / 'bin' / 'gentv-server')
         os.chmod(inner / 'bin' / 'gentv-server', 0o755)
         default_apk = ROOT / 'pkg' / 'client' / 'gentv-tv.apk'
@@ -84,8 +88,8 @@ def build(args):
         apktool = args.apktool or (ROOT / 'pkg' / 'apktool')
         if apktool.is_dir():
             shutil.copytree(apktool, inner / 'apktool', symlinks=False)
-        (inner / 'etc' / 'gentv-server.env.default').write_text(
-            'GENTV_PORT=18765\nPUBLIC_BASE_URL=http://127.0.0.1:18765/tv\n', encoding='utf-8')
+        (inner / 'etc' / 'GenTVServer.env.default').write_text(
+            'GENTV_PORT=18765\nGENTV_DATA_DIR=/volume1/GenTV\n', encoding='utf-8')
         if args.data:
             shutil.copytree(args.data, inner / 'data', symlinks=False)
 
@@ -129,10 +133,10 @@ def build(args):
         extractsize = sum(item.stat().st_size for item in inner.rglob('*') if item.is_file())
         extractsize += sum(f.stat().st_size for f in pkg.rglob('*') if f.is_file() and f.name != 'package.tgz')
 
-        info = f'''package="gentv-server"
+        info = f'''package="GenTVServer"
 version="{version}"
 displayname="GenTV Server"
-description="GenTV 独立 Rust 服务端：Web 配置管理台（端口/协议/服务器地址/Alist 302）、官方 APK 模板与签名生成、官方壁纸与 Gen 扩展、分享码、统计报表与定时备份。"
+description="GenTV 独立 Rust 服务端：Web 配置管理台（端口/协议/服务器地址/官方 API 同步/外部资源 302）、共享资源目录、官方 APK 模板与签名生成、分享码、统计报表与定时备份。"
 arch="{ARCHES[arch]}"
 maintainer="GenTV"
 maintainer_url="https://github.com/zhangbo8418/GenTV"

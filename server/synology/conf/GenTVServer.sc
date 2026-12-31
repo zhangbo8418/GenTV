@@ -1,4 +1,4 @@
-[gentv-server]
+[GenTVServer]
 title="GenTV Server"
 desc="GenTV API server port"
 port_forward="yes"

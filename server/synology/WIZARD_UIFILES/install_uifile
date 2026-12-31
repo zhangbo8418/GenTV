@@ -1,5 +1,5 @@
 [{
-  "step_title": "安装 GenTV Server",
+  "step_title": "安装 GenTVServer",
   "items": [{
     "type": "combobox",
     "desc": "协议",
@@ -22,22 +22,26 @@
     "key": "wizard_public_base_url",
     "defaultValue": ""
   }, {
-    "type": "combobox",
-    "desc": "资源分发方式",
-    "key": "wizard_resource_mode",
-    "defaultValue": "local",
-    "options": ["local", "alist"]
+    "type": "text",
+    "desc": "共享资源目录（存放壁纸、Gen 扩展、图标与状态；例如 /volume1/GenTV）",
+    "key": "wizard_data_dir",
+    "defaultValue": "/volume1/GenTV"
   }, {
     "type": "text",
-    "desc": "Alist 地址（选择 alist 模式时填写，例如 http://192.168.1.10:5246）",
-    "key": "wizard_alist_url",
+    "desc": "官方 API 地址（用于管理台一键同步官方资源）",
+    "key": "wizard_official_api",
+    "defaultValue": "https://api.gentv.app/tv"
+  }, {
+    "type": "text",
+    "desc": "外部资源地址（可选；留空使用共享目录，填写后像 tvbox-repo 一样 302 跳转）",
+    "key": "wizard_external_resource_url",
     "defaultValue": ""
   }, {
     "type": "multiselect",
     "desc": "安装说明",
     "subitems": [{
       "key": "wizard_install_ack",
-      "desc": "套件内含官方 APK 模板、签名工具与全部官方资源。安装后打开「GenTV 服务端」进入 Web 管理台，可设置端口、协议、服务器地址、Alist 302 并生成签名 APK。",
+      "desc": "套件仅包含服务端、官方 APK 模板与签名工具，不打包资源文件。安装后在「GenTV Server」管理台点击「立即同步官方资源」下载到共享目录，也可手动放入资源；填写外部资源地址后资源请求将 302 到该地址。",
       "defaultValue": true
     }]
   }]

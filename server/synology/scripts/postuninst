@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-PACKAGE="gentv-server"
+PACKAGE="GenTVServer"
 PACKAGE_DIR="/var/packages/${PACKAGE}"
 PACKAGE_VAR="${SYNOPKG_PKGVAR:-${PACKAGE_DIR}/var}"
 PACKAGE_TMP="${PACKAGE_DIR}/tmp"

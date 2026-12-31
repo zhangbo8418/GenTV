@@ -20,6 +20,7 @@ mod unit {
     fn cfg(root: &std::path::Path) -> Config {
         Config {
             media: root.join("media"),
+            shared_root: None,
             base: "http://127.0.0.1:18765/tv".into(),
             state: root.join("state"),
             extensions: root.join("extensions"),
@@ -181,17 +182,19 @@ mod unit {
     }
 
     #[test]
-    fn settings_derives_api_base_and_alist_redirect() {
-        let s = crate::settings::Settings {
+    fn settings_derives_api_base_and_external_redirect() {
+        let mut s = crate::settings::Settings {
             protocol: "https".into(), port: 443, host: "gentv.example.com".into(),
-            resource_mode: "alist".into(), alist_url: "http://192.168.1.20:5246/".into(),
-            alist_path: "/GenTV".into(), ..Default::default()
+            ..Default::default()
         };
         assert_eq!(s.public_base_url(), "https://gentv.example.com/tv/");
         assert_eq!(s.api_base(), "https://gentv.example.com/tv/");
-        assert_eq!(s.alist_redirect("media", "loop.mp4").unwrap(),
-            "http://192.168.1.20:5246/d/GenTV/media/loop.mp4");
-        assert!(s.alist_redirect("media", "../escape.mp4").is_none());
+        assert!(s.external_redirect("wallpapers", "loop.mp4").is_none());
+        s.external_resource_url = "http://192.168.1.20:5246/d/GenTV".into();
+        assert_eq!(s.external_redirect("wallpapers", "loop.mp4").unwrap(),
+            "http://192.168.1.20:5246/d/GenTV/wallpapers/loop.mp4");
+        assert!(s.external_redirect("wallpapers", "../escape.mp4").is_none());
+        assert!(s.external_redirect("etc", "passwd").is_none());
     }
 
     #[test]

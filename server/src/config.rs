@@ -5,6 +5,8 @@ use std::path::PathBuf;
 #[derive(Clone, Debug)]
 pub struct Config {
     pub media: PathBuf,
+    /// Shared resource root (e.g. /volume1/GenTV) when running as a Synology package.
+    pub shared_root: Option<PathBuf>,
     pub base: String,
     pub state: PathBuf,
     pub extensions: PathBuf,
@@ -34,9 +36,15 @@ fn env_path(name: &str, default: PathBuf) -> PathBuf {
 impl Config {
     pub fn load() -> Self {
         let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let media = env_path("WALLPAPER_DIR", here.join("wallpaper").join("media"));
-        let state = env_path("GENTV_STATE_DIR", PathBuf::from("/var/lib/gentv-tv"));
-        let extensions = env_path("EXTENSIONS_DIR", here.join("wallpaper").join("extensions"));
+        let shared = env::var("GENTV_DATA_DIR").ok().filter(|s| !s.trim().is_empty()).map(PathBuf::from);
+        // Shared folder layout mirrors the official /tv/ resource paths so the same
+        // directory can be published directly through Alist or another 302 target.
+        let media = shared.as_ref().map(|d| d.join("wallpapers"))
+            .unwrap_or_else(|| env_path("WALLPAPER_DIR", here.join("wallpaper").join("media")));
+        let state = shared.as_ref().map(|d| d.join("state"))
+            .unwrap_or_else(|| env_path("GENTV_STATE_DIR", PathBuf::from("/var/lib/gentv-tv")));
+        let extensions = shared.as_ref().map(|d| d.join("extensions"))
+            .unwrap_or_else(|| env_path("EXTENSIONS_DIR", here.join("wallpaper").join("extensions")));
         let base = env::var("PUBLIC_BASE_URL")
             .unwrap_or_else(|_| "https://api.gentv.app/tv".to_string())
             .trim_end_matches('/')
@@ -55,6 +63,7 @@ impl Config {
             .collect();
         Self {
             media,
+            shared_root: shared,
             base,
             state,
             extensions,
@@ -84,7 +93,16 @@ impl Config {
         }
     }
     pub fn extensions_root(&self) -> PathBuf { self.extensions.clone() }
-    pub fn releases_dir(&self) -> PathBuf { self.state.join("releases") }
-    pub fn mirror_dir(&self) -> PathBuf { self.state.join("extension-mirror") }
-    pub fn app_icons_dir(&self) -> PathBuf { self.state.join("app-icons") }
+    pub fn releases_dir(&self) -> PathBuf {
+        self.shared_root.as_ref().map(|d| d.join("releases"))
+            .unwrap_or_else(|| self.state.join("releases"))
+    }
+    pub fn mirror_dir(&self) -> PathBuf {
+        self.shared_root.as_ref().map(|d| d.join("extension-mirror"))
+            .unwrap_or_else(|| self.state.join("extension-mirror"))
+    }
+    pub fn app_icons_dir(&self) -> PathBuf {
+        self.shared_root.as_ref().map(|d| d.join("app-icons"))
+            .unwrap_or_else(|| self.state.join("app-icons"))
+    }
 }

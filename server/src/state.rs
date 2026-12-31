@@ -4,12 +4,14 @@ use crate::config::Config;
 use crate::location::LocationCache;
 use crate::rate_limit::RateLimiter;
 use crate::settings::Settings;
+use crate::sync::SyncJob;
 use std::sync::{Arc, RwLock};
 
 pub struct AppState {
     pub cfg: Config,
     pub settings: RwLock<Settings>,
     pub bake: BakeJob,
+    pub sync: SyncJob,
     pub rate: RateLimiter,
     pub location: LocationCache,
     flusher: Option<Flusher>,
@@ -23,6 +25,7 @@ impl AppState {
             cfg,
             settings: RwLock::new(settings),
             bake: BakeJob::default(),
+            sync: SyncJob::default(),
             rate: RateLimiter::new(),
             location: LocationCache::new(),
             flusher,

@@ -5,14 +5,13 @@ Usage:
   python3 server/tools/stage_assets.py --assets /path/to/gentv-assets \
       --out /path/to/data --base https://your-host/tv
 
-Layout created under --out:
-  media/                       WALLPAPER_DIR (wallpaper media files)
-  extensions/catalog.json      EXTENSIONS_DIR (source catalogue + screenshots/icons)
-  state/                       GENTV_STATE_DIR
-    update.json / update-mobile.json
-    releases/                  pinned Gen Extension APKs + TV/phone releases
-    app-icons/index.json, files/
-    extension-mirror/index.json, icons/, apks/
+Layout created under --out (same as the GenTVServer shared folder):
+  wallpapers/                  wallpaper media files
+  extensions/catalog.json      source catalogue + screenshots/icons
+  releases/                    pinned Gen Extension APKs + TV/phone releases
+  app-icons/index.json, files/ app icon mirror
+  extension-mirror/index.json  extension mirror snapshot
+  state/update.json, update-mobile.json, settings.json
 """
 import argparse
 import hashlib
@@ -105,13 +104,13 @@ def main():
     assets = args.assets
     out = args.out
     base = args.base.rstrip('/')
-    media = out / 'media'
+    media = out / 'wallpapers'
     extensions = out / 'extensions'
     state = out / 'state'
-    releases = state / 'releases'
-    icons = state / 'app-icons'
+    releases = out / 'releases'
+    icons = out / 'app-icons'
     icon_files = icons / 'files'
-    mirror = state / 'extension-mirror'
+    mirror = out / 'extension-mirror'
 
     for d in (media, extensions, releases, icon_files, mirror / 'icons', mirror / 'apks'):
         d.mkdir(parents=True, exist_ok=True)

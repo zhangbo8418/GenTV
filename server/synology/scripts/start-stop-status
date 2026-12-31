@@ -1,8 +1,8 @@
 #!/bin/sh
-# GenTV Server (Rust) Synology DSM service controller
+# GenTVServer (Rust) Synology DSM service controller
 set -eu
 
-PACKAGE="gentv-server"
+PACKAGE="GenTVServer"
 PACKAGE_DIR="/var/packages/${PACKAGE}"
 TARGET="${PACKAGE_DIR}/target"
 PACKAGE_VAR="${PACKAGE_DIR}/var"
@@ -11,10 +11,11 @@ PACKAGE_ETC="${PACKAGE_DIR}/etc"
 BIN="${TARGET}/bin/gentv-server"
 PID_FILE="${PACKAGE_VAR}/gentv-server.pid"
 LOG_FILE="${PACKAGE_VAR}/gentv-server.log"
-ENV_FILE="${PACKAGE_ETC}/gentv-server.env"
+SETTINGS="${PACKAGE_VAR}/settings.json"
+ENV_FILE="${PACKAGE_ETC}/GenTVServer.env"
 
 ensure_dirs() {
-  mkdir -p "${PACKAGE_VAR}" "${PACKAGE_VAR}/state" "${PACKAGE_VAR}/backups" "${PACKAGE_TMP}" "${PACKAGE_ETC}"
+  mkdir -p "${PACKAGE_VAR}" "${PACKAGE_VAR}/backups" "${PACKAGE_TMP}" "${PACKAGE_ETC}"
 }
 
 load_env() {
@@ -23,10 +24,8 @@ load_env() {
   fi
 }
 
-saved_port() {
-  # Settings edited in the Web admin take effect on restart.
-  sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' \
-    "${PACKAGE_VAR}/state/settings.json" 2>/dev/null | head -n 1 || true
+json_field() {
+  sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "${SETTINGS}" 2>/dev/null | head -n 1 || true
 }
 
 is_running() {
@@ -50,20 +49,19 @@ do_start() {
     echo "missing binary: ${BIN}" >&2
     exit 1
   fi
-  # Seed mutable state on first install; upgrades keep existing state.
-  if [ ! -f "${PACKAGE_VAR}/state/update.json" ] && [ -f "${TARGET}/data/state/update.json" ]; then
-    cp -R "${TARGET}/data/state/." "${PACKAGE_VAR}/state/"
-  fi
-  PORT="$(saved_port)"
+  PORT="$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "${SETTINGS}" 2>/dev/null | head -n 1 || true)"
   PORT="${PORT:-${GENTV_PORT:-18765}}"
+  DATA_DIR="$(json_field data_dir)"
+  DATA_DIR="${DATA_DIR:-${GENTV_DATA_DIR:-/volume1/GenTV}}"
+  mkdir -p "${DATA_DIR}/wallpapers" "${DATA_DIR}/extensions" "${DATA_DIR}/releases" \
+    "${DATA_DIR}/app-icons" "${DATA_DIR}/state"
+
   export PORT
   export GENTV_PORT="${PORT}"
+  export GENTV_DATA_DIR="${DATA_DIR}"
+  export GENTV_SETTINGS_FILE="${SETTINGS}"
   export GENTV_TARGET_DIR="${TARGET}"
-  export WALLPAPER_DIR="${TARGET}/data/media"
-  export EXTENSIONS_DIR="${TARGET}/data/extensions"
-  export GENTV_STATE_DIR="${PACKAGE_VAR}/state"
   export GENTV_BACKUP_DIR="${PACKAGE_VAR}/backups"
-  export PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-http://127.0.0.1:${PORT}/tv}"
   export GENTV_HOST="${GENTV_HOST:-0.0.0.0}"
   export LANG=en_US.UTF-8
   export TMPDIR="${PACKAGE_TMP}"
@@ -75,7 +73,7 @@ do_start() {
     echo "failed to start ${PACKAGE}; see ${LOG_FILE}" >&2
     exit 1
   fi
-  echo "started ${PACKAGE} pid=$(cat "${PID_FILE}") port=${PORT}"
+  echo "started ${PACKAGE} pid=$(cat "${PID_FILE}") port=${PORT} data_dir=${DATA_DIR}"
 }
 
 do_stop() {

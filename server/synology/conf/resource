@@ -1,6 +1,6 @@
 {
     "systemd-unit": {},
     "port-config": {
-        "protocol-file": "conf/gentv-server.sc"
+        "protocol-file": "conf/GenTVServer.sc"
     }
 }
