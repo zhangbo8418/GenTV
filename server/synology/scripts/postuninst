@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+PACKAGE="gentv-server"
+PACKAGE_DIR="/var/packages/${PACKAGE}"
+PACKAGE_VAR="${SYNOPKG_PKGVAR:-${PACKAGE_DIR}/var}"
+PACKAGE_TMP="${PACKAGE_DIR}/tmp"
+want_delete=false
+case "${wizard_delete_data:-}" in
+  true|TRUE|yes|YES|1) want_delete=true ;;
+esac
+if [ "$want_delete" = true ] && [ "${SYNOPKG_PKG_STATUS:-}" = "UNINSTALL" ]; then
+  rm -rf "${PACKAGE_VAR}" "${PACKAGE_TMP}" 2>/dev/null || true
+fi
+exit 0

@@ -41,6 +41,10 @@ for name in ('phone/settings.gradle.kts','phone/app/build.gradle.kts'):
 blocked = {'.apk','.aab','.jks','.keystore','.pem','.class','.dex'}
 skip = {'.git','.gradle','.kotlin','build','out','work','shots','keys','.idea','__pycache__'}
 for directory, names, files in os.walk(root):
+    rel_dir = (Path(directory)/'').relative_to(root).as_posix().rstrip('/')
+    if rel_dir in ('server/data', 'server/pkg', 'server/target'):
+        names[:] = []
+        continue
     names[:] = [n for n in names if n not in skip]
     for name in files:
         path = Path(directory)/name

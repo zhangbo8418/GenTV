@@ -16,6 +16,10 @@ compatibility_references = {
 errors = []
 checked = 0
 for directory, names, files in os.walk(root):
+    rel_dir = Path(directory).relative_to(root).as_posix()
+    if rel_dir in ('server/data', 'server/pkg', 'server/target'):
+        names[:] = []
+        continue
     names[:] = [name for name in names if name not in skip]
     for name in files:
         path = Path(directory) / name

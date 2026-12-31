@@ -22,8 +22,8 @@ def useLocalDebugKeystore = providers.environmentVariable('GITHUB_ACTIONS').orNu
 // -PgentvApiBaseUrl=..., GENTV_API_BASE_URL, or apiBaseUrl in the private phone/keys/signing.properties.
 def apiBaseUrl = (findProperty('gentvApiBaseUrl') ?: System.getenv('GENTV_API_BASE_URL') ?: releaseSecrets.getProperty('apiBaseUrl') ?: '').trim()
 def updateFallbackUrl = 'https://raw.githubusercontent.com/Elaine-Lynn/GenTV/update-manifest/config.json'
-if (apiBaseUrl && !(apiBaseUrl ==~ /https:\/\/[A-Za-z0-9.-]+(:[0-9]+)?\/([A-Za-z0-9._~-]+\/)*/)) {
-    throw new GradleException('gentvApiBaseUrl must be an https URL ending in /')
+if (apiBaseUrl && !(apiBaseUrl ==~ /https?:\/\/[A-Za-z0-9.-]+(:[0-9]+)?\/([A-Za-z0-9._~-]+\/)*/)) {
+    throw new GradleException('gentvApiBaseUrl must be an http(s) URL ending in /')
 }
 
 android {

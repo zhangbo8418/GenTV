@@ -1,0 +1,22 @@
+[{
+  "step_title": "Install GenTV Server",
+  "items": [{
+    "type": "text",
+    "desc": "Listen port (default 18765)",
+    "key": "wizard_port",
+    "defaultValue": "18765"
+  }, {
+    "type": "text",
+    "desc": "Public base URL used by TV clients (e.g. http://192.168.1.10:18765/tv)",
+    "key": "wizard_public_base_url",
+    "defaultValue": "http://127.0.0.1:18765/tv"
+  }, {
+    "type": "multiselect",
+    "desc": "Installation notes",
+    "subitems": [{
+      "key": "wizard_install_ack",
+      "desc": "Official wallpapers, Gen Extensions and app icons ship with this package. Share codes, analytics and reports are stored in the package data directory and survive upgrades.",
+      "defaultValue": true
+    }]
+  }]
+}]

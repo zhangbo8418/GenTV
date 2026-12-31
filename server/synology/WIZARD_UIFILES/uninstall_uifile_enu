@@ -1,0 +1,16 @@
+[{
+  "step_title": "Uninstall package",
+  "items": [{
+    "type": "singleselect",
+    "desc": "Keep or delete package settings",
+    "subitems": [{
+      "key": "wizard_keep_data",
+      "desc": "<b>Uninstall only.</b> Keep existing data for future re-installation.",
+      "defaultValue": true
+    }, {
+      "key": "wizard_delete_data",
+      "desc": "<b style=\"color: red\">Erase all package configuration and analytics data. (Not recoverable)</b>",
+      "defaultValue": false
+    }]
+  }]
+}]

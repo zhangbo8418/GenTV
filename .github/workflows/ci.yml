@@ -33,6 +33,11 @@ jobs:
           java-version: '17'
       - run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
         working-directory: launcher
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gentv-tv-debug
+          path: launcher/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
 
   phone:
     runs-on: ubuntu-latest
@@ -53,3 +58,54 @@ jobs:
         working-directory: phone
         env:
           GENTV_HOME_JAVA_HOME: ${{ steps.jdk17.outputs.path }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gentv-phone-debug
+          path: phone/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+  rust-server:
+    needs: tv
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+      - uses: mlugg/setup-zig@v2
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo install cargo-zigbuild --locked
+      - uses: actions/download-artifact@v4
+        with:
+          name: gentv-tv-debug
+          path: server/pkg/client
+      - run: |
+          mv server/pkg/client/app-debug.apk server/pkg/client/gentv-tv.apk
+          SIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner.jar | sort | tail -n 1)"
+          test -n "$SIGNER"
+          mkdir -p server/pkg/apktool
+          cp "$SIGNER" server/pkg/apktool/apksigner.jar
+      - run: cargo test --manifest-path server/Cargo.toml
+      - run: cargo build --release --manifest-path server/Cargo.toml --target x86_64-unknown-linux-musl
+      - run: cargo zigbuild --release --manifest-path server/Cargo.toml --target aarch64-unknown-linux-musl
+      - run: |
+          python3 server/tools/build_spk.py \
+            --binary server/target/x86_64-unknown-linux-musl/release/gentv-server \
+            --arch x86_64 --out out/gentv-server-3.7.39-synology-x86_64.spk
+          python3 server/tools/build_spk.py \
+            --binary server/target/aarch64-unknown-linux-musl/release/gentv-server \
+            --arch aarch64 --out out/gentv-server-3.7.39-synology-aarch64.spk
+          cp server/target/x86_64-unknown-linux-musl/release/gentv-server out/gentv-server-x86_64
+          cp server/target/aarch64-unknown-linux-musl/release/gentv-server out/gentv-server-aarch64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gentv-server-linux
+          path: |
+            out/gentv-server-x86_64
+            out/gentv-server-aarch64
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gentv-synology-spk
+          path: out/*.spk
+          if-no-files-found: error

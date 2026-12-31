@@ -1,0 +1,40 @@
+#!/bin/sh
+set -eu
+PACKAGE="gentv-server"
+PACKAGE_DIR="/var/packages/${PACKAGE}"
+TARGET="${PACKAGE_DIR}/target"
+PACKAGE_VAR="${PACKAGE_DIR}/var"
+PACKAGE_ETC="${PACKAGE_DIR}/etc"
+mkdir -p "${PACKAGE_VAR}/state" "${PACKAGE_VAR}/backups" "${PACKAGE_DIR}/tmp" "${PACKAGE_ETC}"
+chmod 755 "${TARGET}/bin/gentv-server"
+
+PORT="${wizard_port:-18765}"
+PROTOCOL="${wizard_protocol:-http}"
+HOST="${wizard_host:-127.0.0.1}"
+RES_MODE="${wizard_resource_mode:-local}"
+ALIST_URL="${wizard_alist_url:-}"
+PUBLIC_URL="${wizard_public_base_url:-${PROTOCOL}://${HOST}:${PORT}/tv/}"
+
+# Persist wizard values as the initial admin settings; upgrades keep existing settings.json.
+if [ ! -f "${PACKAGE_VAR}/state/settings.json" ]; then
+  cat > "${PACKAGE_VAR}/state/settings.json" <<EOF
+{
+  "protocol": "${PROTOCOL}",
+  "port": ${PORT},
+  "host": "${HOST}",
+  "public_base_url": "${PUBLIC_URL}",
+  "resource_mode": "${RES_MODE}",
+  "alist_url": "${ALIST_URL}",
+  "alist_path": "/GenTV",
+  "apk_bake_url": ""
+}
+EOF
+  chmod 600 "${PACKAGE_VAR}/state/settings.json"
+fi
+
+{
+  echo "GENTV_PORT=${PORT}"
+  echo "PUBLIC_BASE_URL=${PUBLIC_URL}"
+} > "${PACKAGE_ETC}/gentv-server.env"
+chmod 600 "${PACKAGE_ETC}/gentv-server.env"
+exit 0

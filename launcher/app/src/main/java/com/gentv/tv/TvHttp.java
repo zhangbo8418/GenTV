@@ -37,7 +37,7 @@ import okio.ByteString;
 
 /** Supplies DNS for GenTV HTTPS connections while keeping the original URL and TLS hostname. */
 final class TvHttp {
-    private static final HttpUrl API = HttpUrl.parse(BuildConfig.API_BASE_URL);
+    private static final HttpUrl API = HttpUrl.parse(TvCloud.BASE);
     private static volatile Context application;
 
     private TvHttp() {}

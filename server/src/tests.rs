@@ -1,0 +1,242 @@
+#[cfg(test)]
+mod unit {
+    use crate::config::Config;
+    use crate::util::{atomic_write, decode_path, path_safe_name, sha256_hex, url_quote};
+    use serde_json::{json, Value};
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("gentv-rs-test-{label}-{}-{}", std::process::id(), id));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn cfg(root: &std::path::Path) -> Config {
+        Config {
+            media: root.join("media"),
+            base: "http://127.0.0.1:18765/tv".into(),
+            state: root.join("state"),
+            extensions: root.join("extensions"),
+            host: "127.0.0.1".into(),
+            port: 18765,
+            amap_key: String::new(),
+            analytics_key_files: Default::default(),
+            report_users_json: "{}".into(),
+            report_password_sha256: String::new(),
+            report_user: "admin".into(),
+            app_icon_source_url: String::new(),
+            app_icon_image_hosts: vec![],
+            github_token: String::new(),
+            require_all_db: false,
+            backup_dir: root.join("backups"),
+            keep_snapshots: 3,
+            analytics_flush_interval: 15.0,
+            analytics_flush_bytes: 256 * 1024,
+            analytics_max_spool_bytes: 16 * 1024 * 1024,
+            analytics_max_events_per_device: 60,
+        }
+    }
+
+    #[test]
+    fn sha256_and_atomic_write() {
+        assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        let root = temp_dir("atomic");
+        let file = root.join("a/b/file.json");
+        atomic_write(&file, b"{\"ok\":true}", 0o600).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"{\"ok\":true}");
+        assert_eq!(fs::metadata(&file).unwrap().len(), 11);
+    }
+
+    #[test]
+    fn path_decoding_and_safety() {
+        assert_eq!(decode_path("a%20b.jpg"), "a b.jpg");
+        assert_eq!(url_quote("a b.jpg"), "a%20b.jpg");
+        assert!(path_safe_name("catWallpaperLoop1080p.mp4"));
+        assert!(!path_safe_name("../etc/passwd"));
+        assert!(!path_safe_name("a/b"));
+        assert!(!path_safe_name("a\\b"));
+        assert!(!path_safe_name("\0"));
+    }
+
+    #[test]
+    fn wallpaper_catalog_lists_only_complete_videos() {
+        let root = temp_dir("wallpaper");
+        let cfg = cfg(&root);
+        fs::create_dir_all(&cfg.media).unwrap();
+        // Video without preview is hidden
+        fs::write(cfg.media.join("catWallpaperLoop1080p.mp4"), b"1234").unwrap();
+        assert_eq!(crate::wallpaper::catalog(&cfg)["categories"][0]["items"].as_array().unwrap().len(), 0);
+        // Adding the preview reveals the card
+        fs::write(cfg.media.join("catWallpaperLoop1080p-preview.jpg"), b"5678").unwrap();
+        fs::write(cfg.media.join("gentv-default.jpg"), b"9012").unwrap();
+        let catalog = crate::wallpaper::catalog(&cfg);
+        let cats = catalog["categories"].as_array().unwrap();
+        assert_eq!(cats[0]["items"][0]["id"], "cat-loop");
+        assert_eq!(cats[3]["items"][0]["id"], "default");
+        assert_eq!(crate::wallpaper::catalog_summary(&cfg, vec!["gen-x".into()])["wallpaper_count"], 2);
+        assert!(crate::wallpaper::serve_file(&cfg, "gentv-default.jpg").is_some());
+        assert!(crate::wallpaper::serve_file(&cfg, "../INFO").is_none());
+    }
+
+    #[test]
+    fn update_hold_and_sdk_floor() {
+        let root = temp_dir("update");
+        let cfg = cfg(&root);
+        fs::create_dir_all(&cfg.state).unwrap();
+        let release = json!({"versionName": "3.7.39", "minSdk": 17, "url": "https://x/a.apk"});
+        fs::write(cfg.state.join("update.json"), serde_json::to_vec(&release).unwrap()).unwrap();
+        let body = crate::update::load(&cfg, "tv", "GenTV/3.7.20").unwrap();
+        let parsed: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(parsed["minSdk"], 24);
+        let body = crate::update::load(&cfg, "tv", "GenTV/3.7.39").unwrap();
+        let parsed: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(parsed["minSdk"], 17);
+        let mut hold = serde_json::Map::new();
+        hold.insert("3.7.20".into(), json!({"versionName": "3.7.20"}));
+        fs::write(cfg.state.join("update-hold.json"), serde_json::to_vec(&Value::Object(hold)).unwrap()).unwrap();
+        let parsed: Value = serde_json::from_slice(&crate::update::load(&cfg, "tv", "GenTV/3.7.20").unwrap()).unwrap();
+        assert_eq!(parsed["versionName"], "3.7.20");
+    }
+
+    #[test]
+    fn stats_validation_and_session_write() {
+        let root = temp_dir("stats");
+        let cfg = cfg(&root);
+        assert_eq!(crate::stats::valid_event(&json!({"event": "session", "versionCode": 61, "foregroundSeconds": 12})), Some((61, 12)));
+        assert_eq!(crate::stats::valid_event(&json!({"event": "other", "versionCode": 61, "foregroundSeconds": 12})), None);
+        assert_eq!(crate::stats::valid_event(&json!({"event": "session", "versionCode": 0, "foregroundSeconds": 12})), None);
+        crate::stats::record_session(&cfg.state, 61, 12).unwrap();
+        crate::stats::record_session(&cfg.state, 61, 8).unwrap();
+        let conn = crate::util::sqlite_conn(&cfg.state.join("stats.sqlite3")).unwrap();
+        let sessions: i64 = conn.query_row("SELECT sessions FROM daily WHERE version=61", [], |r| r.get(0)).unwrap();
+        let seconds: i64 = conn.query_row("SELECT seconds FROM daily WHERE version=61", [], |r| r.get(0)).unwrap();
+        assert_eq!((sessions, seconds), (2, 20));
+    }
+
+    #[test]
+    fn rate_limiter_tracks_distinct_sources() {
+        let limiter = crate::rate_limit::RateLimiter::new();
+        let mut headers = axum::http::HeaderMap::new();
+        assert!(!limiter.limited("feedback", &headers, "198.51.100.1"));
+        headers.insert("x-forwarded-for", "198.51.100.2".parse().unwrap());
+        assert!(!limiter.limited("feedback", &headers, "198.51.100.1"));
+        for _ in 0..20 {
+            limiter.limited("feedback", &headers, "198.51.100.1");
+        }
+        assert!(limiter.limited("feedback", &headers, "198.51.100.1"));
+    }
+
+    #[test]
+    fn report_basic_auth_rejects_without_credentials() {
+        let root = temp_dir("report");
+        let cfg = cfg(&root);
+        assert!(!crate::ops::authed(None, &cfg));
+        assert!(!crate::ops::authed(Some("Bearer xyz"), &cfg));
+    }
+
+    #[test]
+    fn analytics_schema_creates_all_tables() {
+        let root = temp_dir("analytics");
+        let cfg = cfg(&root);
+        fs::create_dir_all(&cfg.state).unwrap();
+        let path = cfg.state.join("analytics.sqlite3");
+        let conn = crate::util::sqlite_conn(&path).unwrap();
+        conn.execute_batch(crate::analytics::SCHEMA).unwrap();
+        let tables: Vec<String> = conn.prepare("SELECT name FROM sqlite_master WHERE type='table'")
+            .unwrap().query_map([], |r| r.get(0)).unwrap().filter_map(Result::ok).collect();
+        for name in ["device_secret", "device_aliases", "installs", "activity", "sessions", "events"] {
+            assert!(tables.contains(&name.to_string()), "missing {name}");
+        }
+    }
+
+    #[test]
+    fn report_collects_daily_and_totals() {
+        use chrono::Utc;
+        let root = temp_dir("report-collect");
+        let cfg = cfg(&root);
+        fs::create_dir_all(&cfg.state).unwrap();
+        let conn = crate::util::sqlite_conn(&cfg.state.join("analytics.sqlite3")).unwrap();
+        conn.execute_batch(crate::analytics::SCHEMA).unwrap();
+        let today = Utc::now().date_naive();
+        let day = today.format("%Y-%m-%d").to_string();
+        let now_ms = crate::util::now_ms();
+        conn.execute("INSERT INTO device_secret VALUES(1, ?1)", [vec![1u8; 32]]).unwrap();
+        conn.execute("INSERT INTO installs VALUES('gentv_tv','production','inst-1',?1,?1)", [&day]).unwrap();
+        conn.execute("INSERT INTO activity VALUES(?1,'gentv_tv','production','inst-1','3.7.39',120,2,3,17)", [&day]).unwrap();
+        conn.execute("INSERT INTO sessions VALUES(1,'gentv_tv','production','inst-1','sess-1',?1,?1,'3.7.39')", [now_ms]).unwrap();
+        conn.execute("INSERT INTO events VALUES(1,1,?1,?2,?3,?4,'3.7.39','screen_view','home',0)",
+            rusqlite::params![vec![1u8; 16], now_ms, now_ms, now_ms + 86400000]).unwrap();
+        let report = crate::report::collect(&cfg.state, today, today, "gentv_tv", "production", true).unwrap();
+        assert_eq!(report["totals"]["active"], 1);
+        assert_eq!(report["totals"]["seconds"], 120);
+        assert_eq!(report["totals"]["sessions"], 2);
+        assert_eq!(report["daily"][0]["new"], 1);
+        assert_eq!(report["versions"][0][0], "3.7.39");
+    }
+
+    #[test]
+    fn settings_derives_api_base_and_alist_redirect() {
+        let s = crate::settings::Settings {
+            protocol: "https".into(), port: 443, host: "gentv.example.com".into(),
+            resource_mode: "alist".into(), alist_url: "http://192.168.1.20:5246/".into(),
+            alist_path: "/GenTV".into(), ..Default::default()
+        };
+        assert_eq!(s.public_base_url(), "https://gentv.example.com/tv/");
+        assert_eq!(s.api_base(), "https://gentv.example.com/tv/");
+        assert_eq!(s.alist_redirect("media", "loop.mp4").unwrap(),
+            "http://192.168.1.20:5246/d/GenTV/media/loop.mp4");
+        assert!(s.alist_redirect("media", "../escape.mp4").is_none());
+    }
+
+    #[test]
+    fn settings_round_trip_and_validation() {
+        let root = temp_dir("settings");
+        let mut s = crate::settings::Settings::default();
+        s.host = "192.168.1.10".into();
+        s.port = 18888;
+        fs::create_dir_all(root.join("state")).unwrap();
+        s.save(&root.join("state")).unwrap();
+        let cfg = cfg(&root);
+        let loaded = crate::settings::Settings::load(&cfg);
+        assert_eq!(loaded.host, "192.168.1.10");
+        assert_eq!(loaded.port, 18888);
+        assert!(crate::settings::validate(&loaded).is_ok());
+        let mut bad = loaded.clone();
+        bad.protocol = "ftp".into();
+        assert!(crate::settings::validate(&bad).is_err());
+    }
+
+    #[test]
+    fn apk_rewrite_replaces_pinned_url_and_drops_stale_signature() {
+        use std::io::{Read, Write};
+        let root = temp_dir("apk-rewrite");
+        let src = root.join("template.apk");
+        let dst = root.join("unsigned.apk");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&src).unwrap());
+        let opts: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+        zip.start_file(crate::apk::ASSET, opts).unwrap();
+        zip.write_all(b"__GENTV_FIXED_API_URL__\n").unwrap();
+        let sf_opts: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+        zip.start_file("META-INF/CERT.SF", sf_opts).unwrap();
+        zip.write_all(b"stale signature").unwrap();
+        let so_opts: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("lib/arm64-v8a/libgentv.so", so_opts).unwrap();
+        zip.write_all(b"\x7fELF").unwrap();
+        zip.finish().unwrap();
+        crate::apk::rewrite_apk(&src, &dst, "http://192.168.1.10:18765/tv/\n").unwrap();
+        let mut out = zip::ZipArchive::new(fs::File::open(&dst).unwrap()).unwrap();
+        assert!(out.by_name("META-INF/CERT.SF").is_err());
+        let mut asset = String::new();
+        out.by_name(crate::apk::ASSET).unwrap().read_to_string(&mut asset).unwrap();
+        assert_eq!(asset, "http://192.168.1.10:18765/tv/\n");
+        let mut so = out.by_name("lib/arm64-v8a/libgentv.so").unwrap();
+        assert_eq!(so.compression(), zip::CompressionMethod::Stored);
+    }
+}

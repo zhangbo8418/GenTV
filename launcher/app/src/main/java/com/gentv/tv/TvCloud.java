@@ -12,8 +12,24 @@ import java.util.Locale;
 
 /** Small foreground-only client for the GenTV API. */
 final class TvCloud {
-    /** Empty in builds without a configured GenTV API; every cloud feature is then off. */
-    static final String BASE = BuildConfig.API_BASE_URL;
+    /** Empty in builds without a configured GenTV API; every cloud feature is then off.
+     *  A self-hosted deployment can override this by replacing assets/gentv_fixed_api_url.txt
+     *  in the APK (and re-signing), without rebuilding the application. */
+    static final String BASE = resolveBase();
+
+    private static String resolveBase() {
+        String configured = BuildConfig.API_BASE_URL;
+        try (InputStream in = TvCloud.class.getClassLoader().getResourceAsStream("gentv_fixed_api_url.txt")) {
+            if (in != null) {
+                String pinned = new String(read(in, 512), java.nio.charset.Charset.forName("UTF-8")).trim();
+                if (!pinned.startsWith("__") && (pinned.startsWith("http://") || pinned.startsWith("https://"))) {
+                    return pinned.endsWith("/") ? pinned : pinned + "/";
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return configured;
+    }
     private static final int MAX_RELEASE_NOTES_LENGTH = 8192;
     static final int DOWNLOAD_READ_TIMEOUT_MS = 30000;
     static final java.util.concurrent.ExecutorService IO = java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -123,6 +139,8 @@ final class TvCloud {
         if (!allowedUpdateUrl(url)) throw new IOException("Unexpected update URL");
         if (url.startsWith(BASE + "releases/")) {
             HttpURLConnection connection = open(url);
+            // Self-hosted deployments may redirect releases to an Alist direct link.
+            connection.setInstanceFollowRedirects(true);
             connection.setReadTimeout(DOWNLOAD_READ_TIMEOUT_MS);
             return connection;
         }

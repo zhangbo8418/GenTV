@@ -1,0 +1,191 @@
+use crate::settings::Settings;
+use crate::state::AppState;
+use crate::util::{decode_path, empty, json_bytes, response, with_etag};
+use axum::body::Body;
+use axum::extract::{ConnectInfo, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode, Uri};
+use serde_json::{json, Value};
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+pub async fn dispatch(
+    State(st): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response<Body> {
+    let peer = addr.ip().to_string();
+    let path = decode_path(uri.path());
+    let query = uri.query().unwrap_or("").to_string();
+    let agent = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let body = body.to_vec();
+    tokio::task::spawn_blocking(move || handle(&st, &method, &path, &query, &headers, &body, &peer, &agent))
+        .await.unwrap_or_else(|_| empty(StatusCode::INTERNAL_SERVER_ERROR))
+}
+
+fn handle(
+    st: &AppState, method: &Method, path: &str, query: &str, headers: &HeaderMap,
+    body: &[u8], peer: &str, agent: &str,
+) -> Response<Body> {
+    if let Some(resp) = crate::admin::handle(st, method, path, query, headers, body) {
+        return resp;
+    }
+    if path == "/tv/share-codes" || path.starts_with("/tv/share-codes/") {
+        return crate::share_codes::handle(st, method, path, headers, body, peer);
+    }
+    if path == "/tv/analytics" { return crate::mobile::analytics(st, headers, body, peer); }
+    if path == "/tv/events" || path == "/tv/feedback" {
+        return crate::mobile::handle(st, method, path, headers, body, peer);
+    }
+    if path == "/tv/location" {
+        if method != Method::GET { return method_not_allowed("GET"); }
+        if st.rate.limited("location", headers, peer) { return too_many_requests(); }
+        let key = st.cfg.amap_key.clone();
+        if key.is_empty() {
+            return json_response(StatusCode::SERVICE_UNAVAILABLE, &json!({"error": "location_not_configured"}));
+        }
+        let Some(address) = st.location.source_ip(headers, peer) else {
+            return json_response(StatusCode::UNPROCESSABLE_ENTITY, &json!({"error": "public_ipv4_required"}));
+        };
+        return match st.location.lookup(&address, &key) {
+            Ok(v) => json_response(StatusCode::OK, &v),
+            Err(()) => json_response(StatusCode::SERVICE_UNAVAILABLE, &json!({"error": "location_unavailable"})),
+        };
+    }
+    if path == "/tv/stats" {
+        if method != Method::POST { return method_not_allowed("POST"); }
+        if st.rate.limited("stats", headers, peer) { return too_many_requests(); }
+        let Ok(value) = serde_json::from_slice::<Value>(body) else { return empty(StatusCode::BAD_REQUEST); };
+        if body.len() > 1024 { return empty(StatusCode::BAD_REQUEST); }
+        let Some((version, seconds)) = crate::stats::valid_event(&value) else { return empty(StatusCode::BAD_REQUEST); };
+        return match crate::stats::record_session(&st.cfg.state, version, seconds) {
+            Ok(()) => {
+                let mut out = empty(StatusCode::NO_CONTENT);
+                out.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                out
+            }
+            Err(()) => empty(StatusCode::SERVICE_UNAVAILABLE),
+        };
+    }
+    if method != Method::GET && method != Method::HEAD { return method_not_allowed("GET, HEAD"); }
+
+    let settings = st.settings.read().map(|s| s.clone()).unwrap_or_default();
+    let mut cfg = st.cfg.clone();
+    cfg.base = settings.public_base_url();
+
+    let (payload, kind, cache, vary): (Vec<u8>, &'static str, &'static str, bool) = match path {
+        "/tv/update" => {
+            let platform = query_pairs(query).get("platform").cloned().unwrap_or_else(|| "mobile".into());
+            match crate::update::load(&cfg, &platform, agent) {
+                Some(body) => (body, "application/json; charset=utf-8", "no-cache", false),
+                None => return empty(StatusCode::SERVICE_UNAVAILABLE),
+            }
+        }
+        "/tv/catalog-summary" => {
+            let ids = crate::extensions::catalog_ids(&cfg, agent);
+            (json_bytes(&crate::wallpaper::catalog_summary(&cfg, ids)),
+                "application/json; charset=utf-8", "private, max-age=600", true)
+        }
+        "/tv/extensions" => {
+            (json_bytes(&crate::extensions::manifest(&cfg, agent)),
+                "application/json; charset=utf-8", "private, max-age=600", true)
+        }
+        "/tv/wallpaper" => {
+            if query_pairs(query).get("view").map(String::as_str) == Some("catalog") {
+                (json_bytes(&crate::wallpaper::catalog(&cfg)), "application/json; charset=utf-8", "no-cache", false)
+            } else {
+                (json_bytes(&crate::wallpaper::rotation_catalog(&cfg)), "application/json; charset=utf-8", "public, max-age=60", false)
+            }
+        }
+        "/tv/app-icons" => (json_bytes(&crate::app_icons::manifest(&cfg)),
+            "application/json; charset=utf-8", "public, max-age=3600", false),
+        _ if path.starts_with("/tv/extensions/") => {
+            let name = &path["/tv/extensions/".len()..];
+            if let Some(target) = settings.alist_redirect("extensions", name) { return redirect(target); }
+            let file = crate::extensions::image_file(name, &cfg.extensions_root(), &cfg.mirror_dir());
+            let data = file.and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
+            if data.is_empty() || data.len() as u64 > crate::extensions::MAX_IMAGE_BYTES {
+                return empty(StatusCode::NOT_FOUND);
+            }
+            (data, crate::extensions::content_type(name), "public, max-age=86400", false)
+        }
+        _ if path.starts_with("/tv/releases/") => {
+            let name = &path["/tv/releases/".len()..];
+            if let Some(target) = settings.alist_redirect("releases", name) { return redirect(target); }
+            let limit = crate::extensions::MAX_APK_BYTES;
+            let file = cfg.releases_dir().join(name);
+            let data = if crate::util::path_safe_name(name)
+                && matches!(crate::util::regular_size(&file), Ok(n) if n > 0 && n <= limit) {
+                std::fs::read(&file).unwrap_or_default()
+            } else { Vec::new() };
+            if data.is_empty() { return empty(StatusCode::NOT_FOUND); }
+            (data, "application/vnd.android.package-archive", "public, max-age=86400", false)
+        }
+        _ if path.starts_with("/tv/app-icons/") => {
+            let name = &path["/tv/app-icons/".len()..];
+            if let Some(target) = settings.alist_redirect("app-icons", name) { return redirect(target); }
+            let data = crate::app_icons::image_file(&cfg, name).and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
+            if data.is_empty() { return empty(StatusCode::NOT_FOUND); }
+            (data, crate::app_icons::content_type(name), "public, max-age=31536000, immutable", false)
+        }
+        _ if path.starts_with("/tv/wallpapers/") => {
+            let name = &path["/tv/wallpapers/".len()..];
+            if let Some(target) = settings.alist_redirect("media", name) { return redirect(target); }
+            let Some(data) = crate::wallpaper::serve_file(&cfg, name) else { return empty(StatusCode::NOT_FOUND); };
+            (data, crate::wallpaper::mime_type(name), "public, max-age=86400", false)
+        }
+        _ if path.starts_with("/alist/") => {
+            let rest = path["/alist/".len()..].trim_start_matches('/');
+            let Some((subdir, name)) = rest.rsplit_once('/') else { return empty(StatusCode::NOT_FOUND); };
+            let Some(target) = settings.alist_redirect(subdir, name) else { return empty(StatusCode::NOT_FOUND); };
+            return redirect(target);
+        }
+        _ => return empty(StatusCode::NOT_FOUND),
+    };
+    let mut out = Response::new(Body::empty());
+    *out.status_mut() = StatusCode::OK;
+    out.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+    out = with_etag(out, &payload, headers, cache, vary);
+    if out.status() == StatusCode::NOT_MODIFIED || method == Method::HEAD {
+        *out.body_mut() = Body::empty();
+    } else {
+        out.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from_str(&payload.len().to_string()).unwrap());
+        *out.body_mut() = Body::from(payload);
+    }
+    out
+}
+
+fn redirect(location: String) -> Response<Body> {
+    let mut out = empty(StatusCode::FOUND);
+    out.headers_mut().insert(header::LOCATION, HeaderValue::from_str(&location).unwrap_or(HeaderValue::from_static("")));
+    out.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    out
+}
+
+pub fn query_pairs(query: &str) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    for pair in query.split('&').filter(|s| !s.is_empty()) {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        out.insert(decode_path(k), decode_path(v));
+    }
+    out
+}
+
+fn json_response(status: StatusCode, value: &Value) -> Response<Body> {
+    let mut out = response(status, serde_json::to_vec(value).unwrap_or_default(),
+        "application/json; charset=utf-8", "no-store");
+    out.headers_mut().remove(header::X_CONTENT_TYPE_OPTIONS);
+    out
+}
+fn method_not_allowed(allow: &str) -> Response<Body> {
+    let mut out = empty(StatusCode::METHOD_NOT_ALLOWED);
+    out.headers_mut().insert(header::ALLOW, HeaderValue::from_str(allow).unwrap());
+    out
+}
+fn too_many_requests() -> Response<Body> {
+    let mut out = empty(StatusCode::TOO_MANY_REQUESTS);
+    out.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+    out
+}
