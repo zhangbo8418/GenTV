@@ -58,6 +58,7 @@ class ExtensionsTest(unittest.TestCase):
             status, _, body = call('/tv/extensions', user_agent='GenTV/3.7.33')
         self.assertEqual(status, '200 OK')
         result = json.loads(body)['extensions']
+        self.assertEqual(len(result), 35)
         self.assertEqual(next(e for e in result if e['id'] == 'gen-weather')['apk']['minSdk'], 26)
         # The TV shows entries in this order: four fixed ones, then by downloads.
         self.assertEqual([e['package'] for e in result],
@@ -71,7 +72,8 @@ class ExtensionsTest(unittest.TestCase):
                           'com.yexingyu.nuvio', 'com.backrt.gameontv', 'com.kuaishoutv.tv',
                           'com.earthpanda.newsnow', 'com.backrt.kidskart', 'com.amaze.filemanager',
                           'org.azahar_emu.azahar', 'com.limelight.noir', 'com.chinesepoetry.tv',
-                          'org.supertuxkart.stk', 'com.earthpanda.acgtv', 'com.yexingyu.howtocook.tv'])
+                          'org.supertuxkart.stk', 'com.earthpanda.acgtv', 'com.yexingyu.howtocook.tv',
+                          'com.earthpanda.karaoketv', 'org.videolan.vlc.community'])
         self.assertEqual([e['id'] for e in result if e['source'] == 'official'],
                          ['gen-weather', 'game-on-tv', 'minikart-tv'])
         acgtv = next(e for e in result if e['id'] == 'acgtv')
@@ -96,6 +98,24 @@ class ExtensionsTest(unittest.TestCase):
             'howtocook-search.webp',
             'howtocook-search-result.webp',
         ])
+        karaoke = next(e for e in result if e['id'] == 'karaoketv')
+        self.assertEqual((karaoke['name'], karaoke['nameEn']), ('唱点', 'KaraokeTV'))
+        self.assertEqual((karaoke['source'], karaoke['category'], karaoke['versionName']),
+                         ('community', 'entertainment', '0.2.1'))
+        self.assertEqual(karaoke['repository']['fullName'], 'earthpanda/KaraokeTV')
+        self.assertEqual([shot['url'].split('?')[0].rsplit('/', 1)[-1] for shot in karaoke['screenshots']], [
+            'karaoketv-gentv-home.webp',
+            'karaoketv-sing.webp',
+            'karaoketv-singers.webp',
+            'karaoketv-charts.webp',
+            'karaoketv-mv.webp',
+        ])
+        home, *app_shots = karaoke['screenshots']
+        self.assertTrue(home['caption'].startswith('GenTV 首页'))
+        self.assertTrue(home['captionEn'].startswith('GenTV Home'))
+        for shot in app_shots:
+            self.assertTrue(shot['caption'].startswith('应用内：'))
+            self.assertTrue(shot['captionEn'].startswith('In the app:'))
         game_on_tv = next(e for e in result if e['id'] == 'game-on-tv')
         self.assertEqual(game_on_tv['versionName'], '1.0.23')
         game_apk = game_on_tv['apk']
@@ -134,7 +154,8 @@ class ExtensionsTest(unittest.TestCase):
                 self.assertLessEqual((SHIPPED / shot['url'].split('/extensions/')[1].split('?')[0]).stat().st_size,
                                      2 * 1024 * 1024)
         for item in result:
-            if item['id'] in ('lantern-tv', 'hongguo-tv', 'smarttube', 'cloudstream', 'bbll', 'materialfiles', 'jellyfin', 'nova'):
+            if item['id'] in ('lantern-tv', 'hongguo-tv', 'smarttube', 'cloudstream', 'bbll', 'materialfiles',
+                              'jellyfin', 'nova', 'vlc'):
                 for shot in item['screenshots']:
                     self.assertLess((SHIPPED / shot['url'].split('/extensions/')[1].split('?')[0]).stat().st_size,
                                     100_000)
@@ -174,6 +195,49 @@ class ExtensionsTest(unittest.TestCase):
         self.assertEqual(apk['url'], f'https://x/tv/releases/{filename}')
         self.assertEqual(apk['signingCertificateSha256'], identity['certificate'])
         self.assertEqual((apk['versionCode'], apk['minSdk'], apk['size']), (68, 26, size))
+
+    def test_karaoketv_uses_the_reviewed_community_mirror(self):
+        raw = next(row for row in extensions.catalog_entries(SHIPPED) if row['id'] == 'karaoketv')
+        self.write(raw)
+        for shot in raw['screenshots']:
+            shutil.copyfile(SHIPPED / shot['file'], self.root / shot['file'])
+        mirror = self.root / 'mirror'
+        repository = 'earthpanda/KaraokeTV'
+        certificate = '07d651dfa63af6685b515fd1ac8a048a0d80b39d67328bfa03ed9d9696e62fc7'
+        name = 'KaraokeTV-v0.2.1-universal.apk'
+        size = 47_857_639
+        digest = 'b' * 64
+
+        def fetch(path, etag):
+            if path == repository:
+                return {'full_name': repository}, '"repo"'
+            self.assertEqual(path, repository + '/releases/latest')
+            return {'tag_name': 'v0.2.1', 'assets': [{
+                'name': name, 'size': size, 'digest': 'sha256:' + digest,
+                'browser_download_url': f'https://github.com/{repository}/releases/download/v0.2.1/{name}',
+            }]}, '"release"'
+
+        def download(asset, output):
+            # Use a sparse file so the mirror can check the release size without a real APK.
+            output.truncate(asset['size'])
+
+        def verify(path, identity):
+            self.assertEqual(path.stat().st_size, size)
+            self.assertFalse(identity['pinned'])
+            self.assertEqual(identity['package'], 'com.earthpanda.karaoketv')
+            self.assertEqual(identity['certificate'], certificate)
+            return 2, 26
+
+        with (patch.object(extension_sync, 'DISK_RESERVE', 0),
+              patch.object(extension_sync, 'extract_artwork', return_value=None)):
+            result = extension_sync.sync(self.root, mirror, fetch, download, verify)
+        self.assertEqual(result['failures'], {})
+        self.assertEqual(result['mirrored'], ['karaoketv'])
+        entries = extensions.manifest('https://x/tv', SHIPPED, self.root, mirror)['extensions']
+        apk = next(e for e in entries if e['id'] == 'karaoketv')['apk']
+        self.assertEqual(apk['url'], f'https://x/tv/releases/gentv-ext-{digest}.apk')
+        self.assertEqual(apk['signingCertificateSha256'], certificate)
+        self.assertEqual((apk['versionName'], apk['versionCode'], apk['minSdk'], apk['size']), ('v0.2.1', 2, 26, size))
 
     def test_minikart_tv_uses_home_and_game_screenshots_and_mirrored_apk_artwork(self):
         raw = next(row for row in extensions.catalog_entries(SHIPPED) if row['id'] == 'minikart-tv')
@@ -287,7 +351,7 @@ class ExtensionsTest(unittest.TestCase):
     def test_tvbee_store_mirrors_from_tvbee_store_repository(self):
         row = next(e for e in extensions.catalog_entries(SHIPPED) if e['id'] == 'tvbee-store')
         self.assertEqual(row['repository'], 'aitvbee/tvbee-store')
-        self.assertEqual(row['versionName'], '1.6.2')
+        self.assertEqual(row['versionName'], '1.7.1')
         mirror = self.root / 'mirror'
         (mirror / 'apks').mkdir(parents=True)
         apk = 'gentv-ext-' + 'b' * 64 + '.apk'
@@ -337,6 +401,74 @@ class ExtensionsTest(unittest.TestCase):
                     'omnicast-app-mirror.png',
                     'omnicast-app-settings.png',
                 ])
+
+    def test_vlc_lists_home_shortcuts_and_screenshots_without_a_hosted_apk(self):
+        base = 'https://x/tv'
+        items = extensions.manifest(base, SHIPPED, self.root, self.root / 'mirror')['extensions']
+        vlc = next(item for item in items if item['id'] == 'vlc')
+        self.assertEqual(vlc['package'], 'org.videolan.vlc.community')
+        self.assertEqual((vlc['source'], vlc['category'], vlc['versionName']), ('community', 'home-media', '3.80.0'))
+        self.assertEqual((vlc['name'], vlc['nameEn']), ('VLC 社区版', 'VLC Community'))
+        self.assertEqual(vlc['repository']['fullName'], 'backrt/vlc-android')
+        self.assertEqual(vlc['homeShows'], ['影视', '音乐专辑', '文件与 NAS'])
+        self.assertEqual(vlc['homeShowsEn'], ['Movies & TV', 'Music Albums', 'Files & NAS'])
+        self.assertNotIn('apk', vlc)
+        self.assertTrue(vlc['icon'].startswith(f'{base}/extensions/vlc-cover.jpg?v='))
+        self.assertEqual([shot['url'].split('?')[0].rsplit('/', 1)[-1] for shot in vlc['screenshots']], [
+            'vlc-gentv-home.webp',
+            'vlc-app-home-dark.webp',
+            'vlc-app-home-light.webp',
+            'vlc-app-player.webp',
+            'vlc-app-panel.webp',
+        ])
+        home, *app_shots = vlc['screenshots']
+        self.assertTrue(home['caption'].startswith('GenTV 首页：'))
+        self.assertTrue(home['captionEn'].startswith('GenTV Home: '))
+        for shot in app_shots:
+            self.assertTrue(shot['caption'].startswith('应用内：'))
+            self.assertTrue(shot['captionEn'].startswith('In the app: '))
+
+    def test_vlc_serves_the_pinned_universal_arm_apk(self):
+        base = 'https://x/tv'
+        filename = 'vlc-v3.80.0-code13800206.apk'
+        # Only the hosted file size is needed to build the download link.
+        with (self.root / filename).open('wb') as output:
+            output.truncate(128_405_574)
+        items = extensions.manifest(base, SHIPPED, self.root, self.root / 'mirror')['extensions']
+        vlc = next(item for item in items if item['id'] == 'vlc')
+        self.assertEqual(vlc['apk'], {
+            'url': f'{base}/releases/{filename}',
+            'fileName': filename,
+            'versionName': '3.80.0',
+            'versionCode': 13800206,
+            'minSdk': 23,
+            'size': 128_405_574,
+            'sha256': 'ed71eb93f6bdedd64ba72a26247ce79c181f271388b9303746113d0bdad57e02',
+            'signingCertificateSha256': '3bc62d224421f87328e3bbd645c246f8111267ab840514dcd729a9fcb177f469',
+        })
+
+    def test_vlc_sync_refreshes_only_repository_metadata_despite_two_release_apks(self):
+        raw = next(row for row in extensions.catalog_entries(SHIPPED) if row['id'] == 'vlc')
+        repository = 'backrt/vlc-android'
+        responses = {
+            repository: {'full_name': repository, 'stargazers_count': 12},
+            repository + '/releases/latest': {'tag_name': 'v3.80.0', 'assets': [
+                {'name': 'vlc-armeabi-v7a.apk'}, {'name': 'vlc-arm64-v8a.apk'},
+            ]},
+        }
+        fetch = MagicMock(side_effect=lambda path, etag: (responses[path], ''))
+        download = MagicMock()
+        mirror = self.root / 'mirror'
+        with patch.object(extensions, 'catalog_entries', return_value=[raw]):
+            result = extension_sync.sync(SHIPPED, mirror, fetch, download, releases=self.root)
+        self.assertEqual(result['failures'], {})
+        self.assertEqual(result['mirrored'], [])
+        fetch.assert_called_once_with(repository, '')
+        download.assert_not_called()
+        item = extensions.read_snapshot(mirror)['vlc']
+        self.assertTrue(item['identity']['pinned'])
+        self.assertEqual(item['repository']['stars'], 12)
+        self.assertNotIn('release', item)
 
     def test_qishui_listing_requires_the_first_music_capable_release(self):
         legacy = extensions.manifest('https://x/tv', SHIPPED, self.root,
