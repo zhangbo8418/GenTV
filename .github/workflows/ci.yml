@@ -54,6 +54,16 @@ jobs:
           java-version: |
             25
             21
+      - name: Cache Gradle and Robolectric artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.m2/repository
+          key: phone-gradle-${{ runner.os }}-${{ hashFiles('phone/gradle/libs.versions.toml', 'phone/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            phone-gradle-${{ runner.os }}-
       - run: ./gradlew --no-daemon :core:test :adb:test :tv-care:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
         working-directory: phone
         env:
