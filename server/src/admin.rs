@@ -43,7 +43,7 @@ pub fn handle(
             let fp = apk::cert_fingerprint(&paths.cert(&settings)).unwrap_or_default();
             let payload = json!({
                 "ok": true,
-                "settings": settings,
+                "settings": admin_fields(&settings),
                 "signing": {
                     "fingerprint": fp,
                     "has_keystore": paths.keystore(&settings).is_file(),
@@ -65,52 +65,30 @@ pub fn handle(
             let Ok(incoming) = serde_json::from_slice::<Value>(body) else {
                 return Some(json_response(StatusCode::BAD_REQUEST, &json!({"ok": false, "error": "配置 JSON 无效"})));
             };
-            let mut next = settings.clone();
-            for key in ["protocol", "host", "public_base_url", "public_base_url_2", "data_dir",
-                "official_api", "official_api_2", "proxy_url", "external_resource_url",
-                "apk_download_base_url", "apk_bake_url", "signing_cert", "signing_key",
-                "report_user", "report_password_sha256", "admin_token"] {
-                if let Some(v) = incoming.get(key).and_then(Value::as_str) { set_field(&mut next, key, v.trim().to_string()); }
-            }
-            if let Some(p) = incoming.get("port").and_then(Value::as_u64) { next.port = p as u16; }
-            else if let Some(p) = incoming.get("port").and_then(Value::as_str).and_then(|s| s.parse::<u16>().ok()) { next.port = p; }
-            if let Some(v) = incoming.get("external_resource_sticky_sec").and_then(Value::as_u64) {
-                next.external_resource_sticky_sec = v;
-            } else if let Some(v) = incoming.get("external_resource_sticky_sec").and_then(Value::as_str).and_then(|s| s.parse::<u64>().ok()) {
-                next.external_resource_sticky_sec = v;
-            }
-            if let Err(err) = settings::validate(&next) {
-                return Some(json_response(StatusCode::BAD_REQUEST, &json!({"ok": false, "error": err})));
-            }
-            let restart_required = next.port != st.cfg.port || (!next.data_dir.is_empty() && next.data_dir != settings.data_dir);
-            if let Err(err) = next.save_for_cfg(&st.cfg) {
-                return Some(json_response(StatusCode::INTERNAL_SERVER_ERROR, &json!({"ok": false, "error": err.to_string()})));
-            }
-            if let Ok(mut guard) = st.settings.write() { *guard = next.clone(); }
+            let next = match update_settings(st, &incoming, false) {
+                Ok(next) => next,
+                Err(response) => return Some(response),
+            };
+            let restart_required = next.port != st.cfg.port ||
+                crate::config::Config::resource_root(&next) != st.cfg.shared_root;
             apk::bake_if_configured(&paths, &next, job);
             Some(json_response(StatusCode::OK, &json!({
                 "ok": true, "saved": true, "restart_required": restart_required,
-                "settings": next, "bake": job.status(),
+                "settings": admin_fields(&next), "bake": job.status(),
                 "progress_token": st.issue_progress_token(),
             })))
         }
         (Method::POST, "/api/admin/sync/start") => {
-            let mut use_settings = settings.clone();
-            let body = body_json(body);
-            let mut changed = false;
-            for key in ["official_api", "official_api_2"] {
-                if let Some(api) = body.get(key).and_then(Value::as_str).map(|s| s.trim().to_string()) {
-                    if (api.is_empty() || api.starts_with("http://") || api.starts_with("https://")) {
-                        if key == "official_api" { use_settings.official_api = api; }
-                        else { use_settings.official_api_2 = api; }
-                        changed = true;
-                    }
-                }
-            }
-            if changed {
-                let _ = use_settings.save_for_cfg(&st.cfg);
-                if let Ok(mut guard) = st.settings.write() { *guard = use_settings.clone(); }
-            }
+            let incoming = if body.is_empty() { json!({}) } else {
+                let Ok(data) = serde_json::from_slice::<Value>(body) else {
+                    return Some(json_response(StatusCode::BAD_REQUEST, &json!({"ok": false, "error": "配置 JSON 无效"})));
+                };
+                data
+            };
+            let use_settings = match update_settings(st, &incoming, true) {
+                Ok(next) => next,
+                Err(response) => return Some(response),
+            };
             match st.sync.start(st.cfg.clone(), use_settings) {
                 Ok(()) => Some(json_response(StatusCode::OK, &json!({"ok": true, "sync": st.sync.status(),
                     "progress_token": st.issue_progress_token()}))),
@@ -124,9 +102,7 @@ pub fn handle(
         (Method::GET, "/api/admin/sync/status") => {
             Some(json_response(StatusCode::OK, &json!({"ok": true, "sync": st.sync.status()})))
         }
-        /// Lightweight single-poll endpoint for background job progress.
-        /// Avoids directory scans, signing checks and APK stats on every poll so
-        /// DSM's CGI authentication/proxy is not overloaded by the admin page.
+        // Progress polls skip directory scans and APK metadata checks.
         (Method::GET, "/api/admin/progress") => {
             Some(json_response(StatusCode::OK, &json!({
                 "ok": true,
@@ -219,46 +195,67 @@ fn apk_entry(paths: &Paths, settings: &Settings, kind: apk::ApkKind) -> Value {
     })
 }
 
-fn set_field(s: &mut Settings, key: &str, value: String) {
-    match key {
-        "protocol" => s.protocol = value,
-        "host" => s.host = value,
-        "public_base_url" => s.public_base_url = value,
-        "public_base_url_2" => s.public_base_url_2 = value,
-        "data_dir" => s.data_dir = value,
-        "official_api" => s.official_api = value,
-        "official_api_2" => s.official_api_2 = value,
-        "proxy_url" => s.proxy_url = value,
-        "external_resource_url" => s.external_resource_url = value,
-        "apk_download_base_url" => s.apk_download_base_url = value,
-        "external_resource_sticky_sec" => s.external_resource_sticky_sec = value.parse().unwrap_or(300),
-        "apk_bake_url" => s.apk_bake_url = value,
-        "signing_cert" => s.signing_cert = value,
-        "signing_key" => s.signing_key = value,
-        "report_user" => s.report_user = value,
-        "report_password_sha256" => s.report_password_sha256 = value,
-        "admin_token" => s.admin_token = value,
-        _ => {}
+// Return only the form fields. Signing material and account settings stay on disk.
+const FORM_FIELDS: &[&str] = &[
+    "protocol", "host", "port", "public_base_url", "public_base_url_2", "data_dir",
+    "official_api", "official_api_2", "proxy_url", "external_resource_url",
+    "external_resource_sticky_sec", "apk_download_base_url", "apk_bake_url",
+];
+
+pub(crate) fn admin_fields(s: &Settings) -> Value {
+    let mut value = json!(s);
+    value.as_object_mut().unwrap().retain(|k, _| FORM_FIELDS.contains(&k.as_str()));
+    value
+}
+
+pub(crate) fn changed_settings(current: &Settings, incoming: &Value, sync_only: bool) -> Result<Settings, String> {
+    let fields = incoming.as_object().ok_or("配置须为 JSON 对象")?;
+    let mut data = json!(current);
+    for (key, value) in fields {
+        if sync_only && !matches!(key.as_str(), "official_api" | "official_api_2") { continue; }
+        if data.get(key).is_none() { continue; }
+        data[key] = match key.as_str() {
+            "port" | "external_resource_sticky_sec" => {
+                let n = value.as_u64().or_else(|| value.as_str()?.trim().parse::<u64>().ok());
+                match (key.as_str(), n) {
+                    ("port", Some(n @ 1..=65535)) => json!(n),
+                    ("port", _) => return Err("端口须为 1-65535".into()),
+                    (_, Some(n @ 0..=86400)) => json!(n),
+                    _ => return Err("302 粘性窗口须为 0-86400 秒".into()),
+                }
+            }
+            _ => json!(value.as_str().ok_or("配置项须为文本")?.trim()),
+        };
     }
+    let next = serde_json::from_value(data).map_err(|_| "配置格式不正确")?;
+    settings::validate(&next)?;
+    Ok(next)
+}
+
+fn update_settings(st: &AppState, incoming: &Value, sync_only: bool) -> Result<Settings, Response<Body>> {
+    // Serialize read-modify-write so a sync request cannot undo a concurrent form save.
+    let busy = || json_response(StatusCode::INTERNAL_SERVER_ERROR, &json!({"ok": false, "error": "无法保存配置"}));
+    let mut current = st.settings.write().map_err(|_| busy())?;
+    let next = changed_settings(&current, incoming, sync_only)
+        .map_err(|err| json_response(StatusCode::BAD_REQUEST, &json!({"ok": false, "error": err})))?;
+    if !sync_only || next.official_api != current.official_api || next.official_api_2 != current.official_api_2 {
+        next.save_current().map_err(|_| busy())?;
+        *current = next.clone();
+    }
+    Ok(next)
 }
 
 fn body_json(body: &[u8]) -> Value { serde_json::from_slice(body).unwrap_or_else(|_| json!({})) }
 
 pub(crate) fn status_payload(cfg: &crate::config::Config, settings: &Settings) -> Value {
-    let media = if !settings.data_dir.trim().is_empty() {
-        Path::new(settings.data_dir.trim()).join("wallpapers")
-    } else { cfg.media.clone() };
-    let extensions = if !settings.data_dir.trim().is_empty() {
-        Path::new(settings.data_dir.trim()).join("extensions")
-    } else { cfg.extensions.clone() };
-    let (media_files, extension_files) = cached_counts(&media, &extensions);
+    let (media_files, extension_files) = cached_counts(&cfg.media, &cfg.extensions);
     json!({
         "ok": true,
         "listen": format!("{}:{}", cfg.host, cfg.port),
         "api_base": settings.public_base_url(),
         "api_bases": settings.api_bases(),
         "apk_bake_url": settings.api_base(),
-        "data_dir": settings.data_dir,
+        "data_dir": cfg.shared_root.as_deref().unwrap_or(Path::new("")),
         "official_api": settings.official_root(),
         "official_apis": settings.official_roots(),
         "proxy_url": settings.proxy_url,

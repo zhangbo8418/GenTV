@@ -22,8 +22,7 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(cfg: Config, with_flusher: bool) -> Arc<Self> {
-        let settings = Settings::load(&cfg);
+    pub fn new(cfg: Config, settings: Settings, with_flusher: bool) -> Arc<Self> {
         let flusher = with_flusher.then(|| Flusher::start(cfg.clone()));
         Arc::new(Self {
             cfg,

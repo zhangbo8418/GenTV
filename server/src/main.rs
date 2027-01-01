@@ -22,7 +22,7 @@ mod update;
 mod util;
 mod wallpaper;
 
-use axum::extract::{ConnectInfo, State};
+use axum::extract::State;
 use base64::Engine;
 use axum::http::{HeaderMap, Method, Uri};
 use axum::routing::any;
@@ -42,6 +42,8 @@ struct Cli {
 enum Commands {
     /// Run the HTTP API service (default)
     Serve,
+    /// Initialize a new DSM installation without overwriting existing settings.
+    InitSettings { directory: std::path::PathBuf },
     /// Flush queued analytics events into SQLite
     Flush,
     /// Compact an older analytics database
@@ -78,13 +80,46 @@ async fn report_route(
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
-    let cfg = config::Config::load();
-    match cli.command.unwrap_or(Commands::Serve) {
+    let command = cli.command.unwrap_or(Commands::Serve);
+    if let Commands::InitSettings { directory } = command {
+        if !settings::Settings::file(&directory).exists() {
+            let result = settings::Settings::from_wizard(|k| std::env::var(k).unwrap_or_default())
+                .and_then(|s| s.save(&directory).map_err(|e| e.to_string()));
+            if let Err(err) = result {
+                eprintln!("Cannot initialize settings.json: {err}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    let file = settings::Settings::canonical_file();
+    let settings = settings::Settings::load_file(&file).unwrap_or_else(|e| {
+        eprintln!("Cannot load {}: {e}", file.display());
+        std::process::exit(1);
+    });
+    let cfg = config::Config::from_settings(&settings);
+    match command {
+        Commands::InitSettings { .. } => unreachable!(),
         Commands::Serve => {
-            let st = state::AppState::new(cfg.clone(), true);
+            // Publish the port only after the actual listener is ready. Use the same
+            // resource paths for serving, syncing and reporting throughout this run.
+            let addr: SocketAddr = format!("{}:{}", cfg.host, cfg.port).parse().expect("invalid host/port");
+            let listener = tokio::net::TcpListener::bind(addr).await.expect("cannot bind");
+            if let Some(root) = &cfg.shared_root {
+                for dir in ["wallpapers", "extensions", "releases", "app-icons", "state"] {
+                    std::fs::create_dir_all(root.join(dir)).unwrap_or_else(|e| {
+                        eprintln!("Cannot initialize {}/{dir}: {e}", root.display());
+                        std::process::exit(1);
+                    });
+                }
+            }
+            if std::path::Path::new(settings::SYNO_PACKAGE_DIR).is_dir() {
+                util::atomic_write(&file.with_file_name("ui-port.txt"),
+                    format!("{}\n", cfg.port).as_bytes(), 0o644).expect("cannot publish DSM port");
+            }
+            let st = state::AppState::new(cfg.clone(), settings.clone(), true);
             {
                 let paths = apk::Paths::from_cfg(&cfg);
-                let settings = st.settings.read().map(|s| s.clone()).unwrap_or_default();
                 apk::bake_if_configured(&paths, &settings, &st.bake);
             }
             let app = Router::new()
@@ -92,8 +127,6 @@ async fn main() {
                 .route("/tv/report/export.csv", any(report_route))
                 .fallback(http::dispatch)
                 .with_state(st);
-            let addr: SocketAddr = format!("{}:{}", cfg.host, cfg.port).parse().expect("invalid host/port in settings.json");
-            let listener = tokio::net::TcpListener::bind(addr).await.expect("cannot bind");
             eprintln!("gentv-server listening on {addr}, state={}", cfg.state.display());
             axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
                 .await.expect("server failed");
@@ -111,7 +144,7 @@ async fn main() {
             if ops::backup(&cfg).is_err() { eprintln!("backup failed"); std::process::exit(1); }
         }
         Commands::Health => {
-            if ops::health(&cfg).is_err() { eprintln!("health check failed"); }
+            if ops::health(&cfg).is_err() { eprintln!("health check failed"); std::process::exit(1); }
         }
         Commands::Retention => {
             if ops::retention(&cfg).is_err() { std::process::exit(1); }

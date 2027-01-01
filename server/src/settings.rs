@@ -1,4 +1,3 @@
-use crate::config::Config;
 use crate::util::atomic_write;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -82,39 +81,52 @@ impl Settings {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("var/settings.json")
     }
 
-    pub fn file_for(_cfg: &Config) -> PathBuf { Self::canonical_file() }
-
-    pub fn load_file(path: &Path) -> Self {
-        let mut s = fs_read(path).unwrap_or_default();
-        if s.protocol.is_empty() { s.protocol = "http".into(); }
-        if s.port == 0 { s.port = 20270; }
-        if s.host.is_empty() { s.host = "127.0.0.1".into(); }
-        if s.official_api.is_empty() { s.official_api = "https://api.gentv.app/tv".into(); }
-        if s.report_user.is_empty() { s.report_user = "admin".into(); }
-        s
+    pub fn load_file(path: &Path) -> std::io::Result<Self> {
+        use std::io::{Error, ErrorKind};
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e),
+        };
+        let mut s: Self = serde_json::from_slice(&bytes).map_err(|e| {
+            Error::new(ErrorKind::InvalidData,
+                format!("invalid settings.json at line {}, column {}", e.line(), e.column()))
+        })?;
+        if s.official_api.is_empty() { s.official_api = Self::default().official_api; }
+        if s.report_user.is_empty() { s.report_user = Self::default().report_user; }
+        validate(&s).map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+        Ok(s)
     }
 
-    pub fn load(cfg: &Config) -> Self {
-        let mut s = Self::load_file(&Self::canonical_file());
-        // When no settings file exists yet, seed from the compiled defaults.
-        if !Self::canonical_file().is_file() {
-            s.port = cfg.port;
-            s.report_user = cfg.report_user.clone();
-            s.report_password_sha256 = cfg.report_password_sha256.clone();
+    // The installer supplies wizard fields only once. Runtime settings always come from disk.
+    pub fn from_wizard(field: impl Fn(&str) -> String) -> Result<Self, String> {
+        let mut s = Self::default();
+        let port = field("wizard_port");
+        if !port.trim().is_empty() {
+            s.port = port.trim().parse().map_err(|_| "端口须为 1-65535")?;
         }
-        s
+        for (key, dest) in [
+            ("wizard_protocol", &mut s.protocol),
+            ("wizard_host", &mut s.host),
+            ("wizard_public_base_url", &mut s.public_base_url),
+            ("wizard_data_dir", &mut s.data_dir),
+            ("wizard_official_api", &mut s.official_api),
+            ("wizard_external_resource_url", &mut s.external_resource_url),
+        ] {
+            let value = field(key);
+            if !value.trim().is_empty() { *dest = value.trim().to_string(); }
+        }
+        validate(&s)?;
+        Ok(s)
     }
 
     pub fn save(&self, state: &Path) -> std::io::Result<()> {
-        let body = serde_json::to_vec_pretty(self).unwrap_or_default();
+        let body = serde_json::to_vec_pretty(self)?;
         atomic_write(&Self::file(state), &body, 0o600)
     }
 
-    pub fn save_for_cfg(&self, _cfg: &Config) -> std::io::Result<()> {
-        let file = Self::canonical_file();
-        if let Some(parent) = file.parent() { std::fs::create_dir_all(parent)?; }
-        let body = serde_json::to_vec_pretty(self).unwrap_or_default();
-        atomic_write(&file, &body, 0o600)
+    pub fn save_current(&self) -> std::io::Result<()> {
+        self.save(Self::canonical_file().parent().expect("settings directory"))
     }
 
     /// Ordered API candidates baked into the client APK (primary first, then backup).
@@ -156,8 +168,10 @@ impl Settings {
     /// Ordered upstream official API roots for resource sync (primary + optional backup).
     pub fn official_roots(&self) -> Vec<String> {
         let mut out = Vec::new();
-        for raw in [self.official_api.trim(), self.official_api_2.trim()] {
-            let raw = if raw.is_empty() { "https://api.gentv.app/tv" } else { raw };
+        let primary = self.official_api.trim();
+        let primary = if primary.is_empty() { Self::default().official_api } else { primary.to_owned() };
+        for raw in [primary.as_str(), self.official_api_2.trim()] {
+            if raw.is_empty() { continue; }
             let root = format!("{}/", raw.trim_end_matches('/'));
             if !out.contains(&root) { out.push(root); }
         }
@@ -258,16 +272,22 @@ fn normalize_base(raw: &str) -> String {
     s
 }
 
-fn fs_read(path: &Path) -> Option<Settings> {
-    let body = std::fs::read(path).ok()?;
-    serde_json::from_slice(&body).ok()
+fn http_url(value: &str) -> bool {
+    (value.starts_with("https://") || value.starts_with("http://"))
+        && !value.chars().any(char::is_whitespace)
+        && url::Url::parse(value).is_ok_and(|u| u.has_host())
 }
 
 pub fn validate(s: &Settings) -> Result<(), String> {
     if s.protocol != "http" && s.protocol != "https" { return Err("协议仅支持 http 或 https".into()); }
-    if s.port == 0 || s.port > 65535 { return Err("端口须为 1-65535".into()); }
+    if s.port == 0 { return Err("端口须为 1-65535".into()); }
     let host = s.host.trim();
-    if host.is_empty() || host.contains('/') || host.contains(' ') { return Err("服务器地址不正确".into()); }
+    let ipv6 = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(host);
+    if ipv6.parse::<std::net::Ipv6Addr>().is_err()
+        && (host.is_empty() || host.contains([':', '/', '\\', '@', '#', '?', '[', ']'])
+            || host.chars().any(char::is_whitespace) || url::Host::parse(host).is_err()) {
+        return Err("服务器地址应为 IP 或域名，不含协议和端口".into());
+    }
     for (key, value) in [
         ("public_base_url", &s.public_base_url),
         ("public_base_url_2", &s.public_base_url_2),
@@ -277,8 +297,8 @@ pub fn validate(s: &Settings) -> Result<(), String> {
         ("proxy_url", &s.proxy_url),
     ] {
         let value = value.trim();
-        if !value.is_empty() && !(value.starts_with("http://") || value.starts_with("https://")) {
-            return Err(format!("{key} 须以 http:// 或 https:// 开头"));
+        if !value.is_empty() && !http_url(value) {
+            return Err(format!("{key} 须为有效的 http:// 或 https:// 地址"));
         }
     }
     for (key, raw) in [
@@ -287,8 +307,8 @@ pub fn validate(s: &Settings) -> Result<(), String> {
     ] {
         for part in raw.split(|c: char| c == '\n' || c == ',' || c == ';') {
             let root = part.trim();
-            if !root.is_empty() && !(root.starts_with("http://") || root.starts_with("https://")) {
-                return Err(format!("{key} 须以 http:// 或 https:// 开头"));
+            if !root.is_empty() && !http_url(root) {
+                return Err(format!("{key} 须为有效的 http:// 或 https:// 地址"));
             }
         }
     }

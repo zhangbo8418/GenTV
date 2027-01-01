@@ -33,10 +33,11 @@ ARCHES = {
     'x86_64': 'apollolake avoton braswell broadwell broadwellnk broadwellnkv2 broadwellntbap bromolow cedarview denverton dockerx64 epyc7002 epyc7003 geminilake grantley icelaked kvmx64 purley r1000 v1000 v1000nk r1000nk x86 x86_64',
     'aarch64': 'aarch64 armada37xx armv8 rtd1296 rtd1619b',
 }
-VERSION = '3.7.39-1'
+VERSION = '3.7.39-2'
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = ROOT / 'synology'
-UI_NAMES = ('Main.js', 'config', 'gettoken.html', 'index.html', 'style.css', 'app.js')
+# Keep the iframe stylesheet out of the DSM desktop's ui/style.css entry point.
+UI_NAMES = ('Main.js', 'config', 'gettoken.html', 'index.html', 'assets/admin.css', 'app.js')
 UI_ICONS = (16, 24, 32, 48, 64, 72, 128, 256)
 
 
@@ -125,7 +126,9 @@ def build(args):
             src = ui_src / name
             if not src.is_file():
                 raise SystemExit(f'UI file not found: {src}')
-            shutil.copy2(src, pkg_root / 'ui' / name)
+            dst = pkg_root / 'ui' / name
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
         for size in UI_ICONS:
             src = ui_src / 'images' / f'icon_{size}.png'
             if not src.is_file():

@@ -25,9 +25,6 @@ if [ -d "${TARGET}/ui" ]; then
   chmod 755 "${TARGET}/ui"/*.cgi 2>/dev/null || true
 fi
 
-PORT="${wizard_port:-20270}"
-case "${PORT}" in ''|*[!0-9]*) PORT=20270 ;; esac
-PROTOCOL="${wizard_protocol:-http}"
 HOST="${wizard_host:-}"
 if [ -z "${HOST}" ]; then
   # LAN address of the default route first (Docker/VM bridges and loopback are
@@ -38,56 +35,16 @@ if [ -z "${HOST}" ]; then
   fi
   HOST="${HOST:-127.0.0.1}"
 fi
-PUBLIC_URL="${wizard_public_base_url:-${PROTOCOL}://${HOST}:${PORT}/tv/}"
-OFFICIAL_API="${wizard_official_api:-https://api.gentv.app/tv}"
-EXTERNAL_URL="${wizard_external_resource_url:-}"
-# DSM creates the declared shared folder "GenTV" (conf/resource data-share) and
-# exposes it at /var/packages/GenTVServer/shares/GenTV, whatever volume it lives
-# on. That stable path is the shared resource root; its sub-directories are
-# created on service start (start-stop-status) once DSM has registered the share.
+# Serialize the wizard with the same typed settings parser used at runtime.
+# An empty public URL stays automatic when the user changes the host or port.
 SHARE_DIR="${PACKAGE_DIR}/shares/GenTV"
 DATA_DIR="${wizard_data_dir:-}"
-case "${DATA_DIR}" in
-  ''|/volume1/GenTV) DATA_DIR="${SHARE_DIR}" ;;
-esac
-if [ "${DATA_DIR}" != "${SHARE_DIR}" ]; then
-  if ! mkdir -p "${DATA_DIR}/wallpapers" "${DATA_DIR}/extensions" "${DATA_DIR}/releases" \
-      "${DATA_DIR}/app-icons" "${DATA_DIR}/state" 2>/dev/null; then
-    DATA_DIR="${PACKAGE_VAR}/shared"
-    mkdir -p "${DATA_DIR}/wallpapers" "${DATA_DIR}/extensions" "${DATA_DIR}/releases" \
-      "${DATA_DIR}/app-icons" "${DATA_DIR}/state"
-  fi
-fi
-
-# Persist wizard values as the initial admin settings; upgrades keep existing settings.json.
-if [ ! -f "${SETTINGS}" ]; then
-  cat > "${SETTINGS}" <<EOF
-{
-  "protocol": "${PROTOCOL}",
-  "port": ${PORT},
-  "host": "${HOST}",
-  "public_base_url": "${PUBLIC_URL}",
-  "public_base_url_2": "",
-  "data_dir": "${DATA_DIR}",
-  "official_api": "${OFFICIAL_API}",
-  "official_api_2": "",
-  "proxy_url": "",
-  "external_resource_url": "${EXTERNAL_URL}",
-  "external_resource_sticky_sec": 300,
-  "apk_download_base_url": "",
-  "apk_bake_url": ""
-}
-EOF
-fi
+case "${DATA_DIR}" in ''|/volume1/GenTV) DATA_DIR="${SHARE_DIR}" ;; esac
+export wizard_host="${HOST}" wizard_data_dir="${DATA_DIR}"
+"${TARGET}/bin/gentv-server" init-settings "${PACKAGE_VAR}"
 chmod 600 "${SETTINGS}"
-
-# Port file consumed by the DSM CGI proxy. Expose it next to proxy.cgi through a
-# symlink so the CGI always sees the current port even after admin changes it.
-printf '%s\n' "${PORT}" > "${PACKAGE_VAR}/ui-port.txt"
-chmod 644 "${PACKAGE_VAR}/ui-port.txt"
 if [ -d "${TARGET}/ui" ]; then
-  rm -f "${TARGET}/ui/port.txt"
-  ln -sf "${PACKAGE_VAR}/ui-port.txt" "${TARGET}/ui/port.txt"
+  ln -sf "${PACKAGE_VAR}/ui-port.txt" "${TARGET}/ui/port.txt" 2>/dev/null || true
 fi
 
 # Do not write environment-variable files into ${PACKAGE_ETC}: DSM's own UI
@@ -100,8 +57,5 @@ rm -f "${PACKAGE_ETC}/GenTVServer.env" 2>/dev/null || true
 # ${PACKAGE_ETC}, which DSM manages) to the package user.
 if id "${PKG_USER}" >/dev/null 2>&1; then
   chown -R "${PKG_USER}:${PKG_GROUP}" "${PACKAGE_VAR}" "${PACKAGE_TMP}" 2>/dev/null || true
-  if [ "${DATA_DIR}" != "${SHARE_DIR}" ] && [ "${DATA_DIR}" != "$(readlink -f "${SHARE_DIR}" 2>/dev/null || true)" ]; then
-    chown -R "${PKG_USER}:${PKG_GROUP}" "${DATA_DIR}" 2>/dev/null || true
-  fi
 fi
 exit 0

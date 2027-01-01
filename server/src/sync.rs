@@ -310,14 +310,6 @@ fn save_json(path: &Path, value: &Value) {
 }
 
 async fn sync_all(cfg: &Config, settings: &Settings, job: &SyncJob) -> Result<(usize, u64, usize), String> {
-    let mut cfg = cfg.clone();
-    if !settings.data_dir.trim().is_empty() {
-        let root = PathBuf::from(settings.data_dir.trim());
-        cfg.shared_root = Some(root.clone());
-        cfg.media = root.join("wallpapers");
-        cfg.extensions = root.join("extensions");
-        cfg.state = root.join("state");
-    }
     for dir in [&cfg.media, &cfg.extensions, &cfg.state, &cfg.releases_dir(), &cfg.app_icons_dir().join("files")] {
         std::fs::create_dir_all(dir).map_err(|e| format!("无法创建目录 {}: {e}", dir.display()))?;
     }

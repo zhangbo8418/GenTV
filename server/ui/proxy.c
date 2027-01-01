@@ -86,7 +86,7 @@ static int read_port(void) {
     const char *env = getenv("GENTV_UI_PORT_FILE");
     if (env && *env) return port_from_file(env);
 
-    /* Canonical location written by start-stop-status (package var is writable). */
+    /* Canonical location written by the listening server (package var is writable). */
     int port = port_from_file("/var/packages/GenTVServer/var/ui-port.txt");
     if (port) return port;
 

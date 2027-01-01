@@ -30,3 +30,4 @@ server/wallpaper/media/*
 server/data/
 server/pkg/
 server/target/
+server/var/

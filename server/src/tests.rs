@@ -216,6 +216,80 @@ mod unit {
     }
 
     #[test]
+    fn wizard_and_saved_settings_agree() {
+        use crate::settings::Settings;
+        let root = temp_dir("wizard");
+        let mut settings = Settings::from_wizard(|key| match key {
+            "wizard_port" => "020270".into(),
+            "wizard_host" => "nas.example.org".into(),
+            "wizard_data_dir" => "/volume2/TV \"test\"".into(),
+            "wizard_official_api" => "https://mirror.example.org/tv/".into(),
+            _ => String::new(),
+        }).unwrap();
+        assert_eq!(settings.official_roots(), vec!["https://mirror.example.org/tv/"]);
+        settings.port = 20271;
+        assert_eq!(settings.public_base_url(), "http://nas.example.org:20271/tv/");
+        settings.save(&root).unwrap();
+        let path = Settings::file(&root);
+        assert_eq!(Settings::load_file(&path).unwrap().data_dir, settings.data_dir);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        fs::write(&path, b"{").unwrap();
+        assert!(Settings::load_file(&path).is_err());
+        assert!(Settings::from_wizard(|k| if k == "wizard_port" { "65536".into() } else { String::new() }).is_err());
+    }
+
+    #[test]
+    fn settings_updates_validate_before_conversion() {
+        use crate::admin::{admin_fields, changed_settings};
+        let settings = crate::settings::Settings::default();
+        for bad in [json!(0), json!(65537), json!("65537"), json!(-1), json!(2.5), Value::Null] {
+            assert!(changed_settings(&settings, &json!({"port":bad}), false).is_err());
+        }
+        for bad in [json!({"external_resource_sticky_sec":"oops"}), json!({"host":"nas:99"}),
+                    json!({"public_base_url":"https://"}), json!([])] {
+            assert!(changed_settings(&settings, &bad, false).is_err());
+        }
+        let saved = changed_settings(&settings, &json!({"port":"65535","host":"::1"}), false).unwrap();
+        assert_eq!(saved.public_base_url(), "http://[::1]:65535/tv/");
+        let sync = changed_settings(&saved, &json!({"port":1,"official_api":"https://mirror.example.org"}), true).unwrap();
+        assert_eq!(sync.port, saved.port);
+        assert_eq!(sync.official_roots(), vec!["https://mirror.example.org/"]);
+        let form = admin_fields(&sync);
+        assert_eq!(form["port"], 65535);
+        for key in ["admin_token", "report_password_sha256", "signing_key"] {
+            assert!(form.get(key).is_none());
+        }
+    }
+
+    #[test]
+    fn failed_health_check_records_failure_and_returns_error() {
+        let cfg = cfg(&temp_dir("health"));
+        assert!(crate::ops::health(&cfg).is_err());
+        let report: Value = serde_json::from_slice(&fs::read(cfg.state.join("health.json")).unwrap()).unwrap();
+        assert_eq!(report["ok"], false);
+    }
+
+    #[test]
+    fn concurrent_atomic_writes_leave_one_complete_file() {
+        let dir = temp_dir("writers");
+        let file = dir.join("result");
+        std::thread::scope(|scope| {
+            for byte in 1..=12 {
+                let path = &file;
+                scope.spawn(move || atomic_write(path, &[byte; 1024], 0o600).unwrap());
+            }
+        });
+        let data = fs::read(&file).unwrap();
+        assert_eq!(data.len(), 1024);
+        assert!(data.iter().all(|b| *b == data[0]));
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+    }
+
+    #[test]
     fn settings_round_trip_and_validation() {
         let root = temp_dir("settings");
         let mut s = crate::settings::Settings::default();
@@ -223,7 +297,7 @@ mod unit {
         s.port = 18888;
         fs::create_dir_all(root.join("state")).unwrap();
         s.save(&root.join("state")).unwrap();
-        let loaded = crate::settings::Settings::load_file(&root.join("state/settings.json"));
+        let loaded = crate::settings::Settings::load_file(&root.join("state/settings.json")).unwrap();
         assert_eq!(loaded.host, "192.168.1.10");
         assert_eq!(loaded.port, 18888);
         assert!(crate::settings::validate(&loaded).is_ok());
@@ -333,7 +407,7 @@ mod unit {
 
     #[test]
     fn progress_token_authorizes_fast_polling() {
-        let st = crate::state::AppState::new(crate::config::Config::load(), false);
+        let st = crate::state::AppState::new(cfg(&temp_dir("progress")), Default::default(), false);
         let token = st.issue_progress_token();
         assert!(token.len() >= 16);
         assert!(st.valid_progress_token(&token));

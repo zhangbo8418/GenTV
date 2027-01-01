@@ -13,9 +13,9 @@
     "defaultValue": "20270"
   }, {
     "type": "text",
-    "desc": "服务器地址（电视可访问的 NAS IP 或域名）",
+    "desc": "服务器地址（电视可访问的 NAS IP 或域名，留空自动检测）",
     "key": "wizard_host",
-    "defaultValue": "127.0.0.1"
+    "defaultValue": ""
   }, {
     "type": "text",
     "desc": "对外 API 地址（可选，例如 https://gentv.example.com/tv/）",

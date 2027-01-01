@@ -35,19 +35,21 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn load() -> Self {
+    pub fn resource_root(settings: &Settings) -> Option<PathBuf> {
+        let syno = PathBuf::from(SYNO_PACKAGE_DIR);
+        match settings.data_dir.trim() {
+            "" if syno.is_dir() => Some(syno.join("shares/GenTV")),
+            "" => None,
+            path => Some(PathBuf::from(path)),
+        }
+    }
+
+    pub fn from_settings(settings: &Settings) -> Self {
         let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let syno = PathBuf::from(SYNO_PACKAGE_DIR);
         let on_syno = syno.is_dir();
         let package_var = if on_syno { syno.join("var") } else { here.join("var") };
-        let settings = Settings::load_file(&Settings::canonical_file());
-        let shared = if !settings.data_dir.trim().is_empty() {
-            Some(PathBuf::from(settings.data_dir.trim()))
-        } else if on_syno && syno.join("shares/GenTV").exists() {
-            Some(syno.join("shares/GenTV"))
-        } else {
-            None
-        };
+        let shared = Self::resource_root(settings);
         // Shared folder layout mirrors the official /tv/ resource paths so the same
         // directory can be published directly through Alist or another 302 target.
         let media = shared.as_ref().map(|d| d.join("wallpapers"))

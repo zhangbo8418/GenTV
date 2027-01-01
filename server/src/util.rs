@@ -150,22 +150,29 @@ pub fn parse_byte_range(spec: &str, size: u64) -> Option<(u64, u64)> {
 pub fn atomic_write(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
-    let tmp = parent.join(format!(".tmp-{}-{}", std::process::id(), now_ms()));
+    let tmp = parent.join(format!(".tmp-{}", uuid::Uuid::new_v4()));
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
     {
-        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(mode);
+    }
+    // Only clean up a file we created. Concurrent writers use independent names.
+    let mut f = opts.open(&tmp)?;
+    let result = (|| {
         f.write_all(data)?;
         f.flush()?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = f.set_permissions(fs::Permissions::from_mode(mode));
+            f.set_permissions(fs::Permissions::from_mode(mode))?;
         }
-    }
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-    Ok(())
+        drop(f);
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() { let _ = fs::remove_file(&tmp); }
+    result
 }
 
 pub fn url_quote(name: &str) -> String {

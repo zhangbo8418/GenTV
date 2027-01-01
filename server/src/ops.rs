@@ -170,7 +170,7 @@ pub fn health(cfg: &Config) -> Result<(), ()> {
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI).map_err(|_| ())?;
             for table in required_tables(&name) {
                 if !item["rows"].get(*table).is_some() { return Err(()); }
-                let _: Option<i64> = conn.query_row(&format!("SELECT 1 FROM {table} LIMIT 1"), [], |r| r.get(0)).ok();
+                conn.prepare(&format!("SELECT 1 FROM {table} LIMIT 1")).map_err(|_| ())?;
             }
         }
         let spool = cfg.state.join("analytics-spool");
@@ -187,9 +187,10 @@ pub fn health(cfg: &Config) -> Result<(), ()> {
         }
         Ok(verified_at)
     };
-    if let Ok(at) = check() { status["backupVerifiedAt"] = json!(at); status["ok"] = json!(true); }
+    let result = check();
+    if let Ok(at) = result { status["backupVerifiedAt"] = json!(at); status["ok"] = json!(true); }
     atomic_write(&cfg.state.join("health.json"), &serde_json::to_vec(&status).unwrap_or_default(), 0o600).map_err(|_| ())?;
-    Ok(())
+    result.map(|_| ())
 }
 
 pub fn retention(cfg: &Config) -> Result<(), ()> {

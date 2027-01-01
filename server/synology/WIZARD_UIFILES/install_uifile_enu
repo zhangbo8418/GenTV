@@ -7,6 +7,11 @@
     "defaultValue": "20270"
   }, {
     "type": "text",
+    "desc": "NAS IP or hostname reachable by the TV (leave empty to detect automatically)",
+    "key": "wizard_host",
+    "defaultValue": ""
+  }, {
+    "type": "text",
     "desc": "Public base URL used by TV clients (e.g. http://192.168.1.10:20270/tv/)",
     "key": "wizard_public_base_url",
     "defaultValue": ""
