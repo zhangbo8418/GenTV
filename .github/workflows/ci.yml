@@ -85,7 +85,7 @@ jobs:
             .toolkit/pkgscripts-ng
             .toolkit/toolkit_tarballs
             .toolkit/build_env
-          key: syno-toolkit-7.2-${{ matrix.platform }}-${{ hashFiles('server/tools/syno/*.sh') }}-v1
+          key: syno-toolkit-7.2-${{ matrix.platform }}-${{ hashFiles('server/tools/syno/deploy-toolkit.sh', 'server/tools/syno/toolkit.sh') }}-v1
           restore-keys: |
             syno-toolkit-7.2-${{ matrix.platform }}-
       - uses: actions/download-artifact@v4
