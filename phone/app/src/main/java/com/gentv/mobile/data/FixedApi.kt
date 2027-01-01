@@ -76,6 +76,7 @@ object FixedApi {
     @Synchronized
     fun select(force: Boolean = false): String {
         if (bases.isEmpty()) return ""
+        if (bases.size == 1) return bases[0]
         val now = System.currentTimeMillis()
         if (!force && base.isNotEmpty() && now - lastVerifyMs < 60_000L) return base
         for (candidate in bases) {

@@ -142,9 +142,11 @@ final class TvCloud {
         if (app != null) prefs(app).edit().putString("active_base", base).apply();
     }
 
-    /** Pick the first verified candidate; re-probes periodically and on demand. */
+    /** Pick the first verified candidate; re-probes periodically and on demand.
+     *  A single-address deployment needs no health probe at all. */
     static synchronized String activeBase(boolean force) {
         if (BASES.isEmpty()) return "";
+        if (BASES.size() == 1) return BASES.get(0);
         long now = System.currentTimeMillis();
         if (!force && !BASE.isEmpty() && now - lastVerifyMs < VERIFY_INTERVAL_MS) return BASE;
         List<String> order = new ArrayList<>(BASES);
@@ -172,15 +174,17 @@ final class TvCloud {
     }
     static JSONObject json(String path) throws Exception {
         String active = activeBase(false);
-        if (active.isEmpty()) throw new IOException("Update service is not configured");
+        String base = active.isEmpty() ? BASE : active;
         try {
-            return readJson(open(active + path), null, "HTTP ");
+            return readJson(open(base + path), null, "HTTP ");
         } catch (Exception failure) {
-            // A request failure may mean the current domain just died: force re-probe
-            // and retry once on the backup candidate.
-            String next = activeBase(true);
-            if (!next.isEmpty() && !next.equals(active)) {
-                return readJson(open(next + path), null, "HTTP ");
+            // With two public addresses, a request failure may mean the current
+            // domain just died: force re-probe and retry once on the backup.
+            if (BASES.size() > 1) {
+                String next = activeBase(true);
+                if (!next.isEmpty() && !next.equals(base)) {
+                    return readJson(open(next + path), null, "HTTP ");
+                }
             }
             throw failure;
         }
