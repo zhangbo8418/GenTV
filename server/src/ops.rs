@@ -75,7 +75,7 @@ fn snapshot(source: &Path, stage: &Path) -> Result<Value, ()> {
     let tables: HashSet<String> = conn.prepare("SELECT name FROM sqlite_master WHERE type='table'").map_err(|_| ())?
         .query_map([], |r| r.get(0)).map_err(|_| ())?.flatten().collect();
     let required = required_tables(&source.file_name().unwrap().to_string_lossy());
-    if (source.file_name().unwrap() == "analytics.sqlite3" || cfg_require_all())
+    if source.file_name().unwrap() == "analytics.sqlite3"
         && !required.iter().all(|t| tables.contains(*t)) { return Err(()); }
     let mut rows = std::collections::BTreeMap::new();
     for table in required {
@@ -88,8 +88,6 @@ fn snapshot(source: &Path, stage: &Path) -> Result<Value, ()> {
     Ok(json!({"file": target.file_name().unwrap().to_string_lossy(), "size": fs::metadata(&target).map_err(|_| ())?.len(),
         "sha256": digest(&target)?, "rows": rows}))
 }
-
-fn cfg_require_all() -> bool { std::env::var("GENTV_REQUIRE_ALL_DB").as_deref() == Ok("1") }
 
 pub fn backup(cfg: &Config) -> Result<(), ()> {
     let state = &cfg.state;

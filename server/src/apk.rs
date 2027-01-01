@@ -70,25 +70,19 @@ pub struct Paths {
 
 impl Paths {
     pub fn from_cfg(cfg: &Config) -> Self {
-        let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let target = std::env::var("GENTV_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|_| here.clone());
-        let tmp = std::env::var("TMPDIR").map(PathBuf::from).unwrap_or_else(|_| cfg.state.join("tmp"));
+        let target = cfg.target.clone();
         Self {
             data: cfg.state.clone(),
-            java: find_java(),
-            apksigner: std::env::var("GENTV_APKSIGNER_JAR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|_| target.join("apktool").join("apksigner.jar")),
+            java: find_java(&target),
+            apksigner: target.join("apktool").join("apksigner.jar"),
             signapk_jar: target.join("apktool").join("SignApk").join("signapk.jar"),
+            tmp: cfg.state.join("tmp"),
             target,
-            tmp,
         }
     }
 
     pub fn template(&self, kind: ApkKind) -> PathBuf {
-        let env_key = match kind { ApkKind::Tv => "GENTV_APK_TEMPLATE", ApkKind::Phone => "GENTV_PHONE_APK_TEMPLATE" };
-        std::env::var(env_key).map(PathBuf::from)
-            .unwrap_or_else(|_| self.target.join("client").join(kind.template_name()))
+        self.target.join("client").join(kind.template_name())
     }
     pub fn output(&self, kind: ApkKind) -> PathBuf { self.data.join(kind.output_name()) }
     pub fn marker(&self, kind: ApkKind) -> PathBuf { self.data.join(kind.marker_name()) }
@@ -113,14 +107,8 @@ impl Paths {
     }
 }
 
-fn find_java() -> String {
-    if let Ok(home) = std::env::var("JAVA_HOME") {
-        let p = Path::new(&home).join("bin").join("java");
-        if p.is_file() { return p.to_string_lossy().to_string(); }
-    }
-    let bundled = std::env::var("GENTV_TARGET_DIR").map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")))
-        .join("jre").join("bin").join("java");
+fn find_java(target: &Path) -> String {
+    let bundled = target.join("jre").join("bin").join("java");
     if bundled.is_file() { return bundled.to_string_lossy().to_string(); }
     for cand in [
         "/var/packages/GenTVServer/target/jre/bin/java",
@@ -221,9 +209,7 @@ impl BakeJob {
     /// Queue a bake for one APK kind. When another job is running the request is
     /// queued (replacing any older queued request for the same kind).
     pub fn start(&self, paths: Paths, settings: Settings, url: String, kind: ApkKind) -> Result<(), String> {
-        let mut url = url.trim().to_string();
-        if url.is_empty() { return Err("请先配置服务器地址".into()); }
-        if !url.ends_with('/') { url.push('/'); }
+        let url = normalize_baked_urls(&url)?;
         if !paths.can_bake(&settings, kind) {
             return Err(format!("缺少{}模板或签名工具（{}）", kind.label(), paths.template(kind).display()));
         }
@@ -523,11 +509,27 @@ pub fn baked_updated_at(paths: &Paths, kind: ApkKind) -> i64 {
         .unwrap_or(0)
 }
 
-/// Silent startup bake so the downloadable APKs match the saved server address.
+/// Normalize one or more newline-separated API base URLs for baking into client APKs.
+pub fn normalize_baked_urls(raw: &str) -> Result<String, String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in raw.lines().map(str::trim).filter(|s| !s.is_empty()) {
+        if !(line.starts_with("http://") || line.starts_with("https://")) {
+            return Err(format!("服务器地址须以 http:// 或 https:// 开头：{line}"));
+        }
+        let mut s = line.trim_end_matches('/').to_string();
+        if !s.ends_with("/tv") && !s.contains("/tv/") { s.push_str("/tv"); }
+        s.push('/');
+        if !out.contains(&s) { out.push(s); }
+    }
+    if out.is_empty() { return Err("请先配置服务器地址".into()); }
+    Ok(out.join("\n"))
+}
+
+/// Silent startup bake so the downloadable APKs match the saved server addresses.
 /// A rebuilt template (new SPK with client fixes) also triggers a re-bake.
 pub fn bake_if_configured(paths: &Paths, settings: &Settings, job: &BakeJob) {
     if !paths.keystore(settings).is_file() { return; }
-    let url = settings.api_base();
+    let Ok(url) = normalize_baked_urls(&settings.api_bases().join("\n")) else { return; };
     for kind in ApkKind::ALL {
         if !paths.can_bake(settings, kind) { continue; }
         let (ready, _, prev) = baked_info(paths, kind);

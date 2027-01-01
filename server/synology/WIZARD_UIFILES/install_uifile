@@ -8,9 +8,9 @@
     "options": ["http", "https"]
   }, {
     "type": "text",
-    "desc": "监听端口（默认 18765，可在管理台修改后重启生效）",
+    "desc": "监听端口（默认 20270，可在管理台修改后重启生效）",
     "key": "wizard_port",
-    "defaultValue": "18765"
+    "defaultValue": "20270"
   }, {
     "type": "text",
     "desc": "服务器地址（电视可访问的 NAS IP 或域名）",

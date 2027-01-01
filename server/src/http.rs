@@ -80,7 +80,7 @@ fn handle(
 
     let (payload, kind, cache, vary): (Vec<u8>, &'static str, &'static str, bool) = match path {
         // Reachability probe for self-hosted deployments: opening
-        // http://<nas>:18765/tv/ in a browser (or `curl`) answers 200 JSON instead
+        // http://<nas>:20270/tv/ in a browser (or `curl`) answers 200 JSON instead
         // of a bare 404, and clients can check the server before syncing.
         "/tv" | "/tv/" | "/tv/health" | "/tv/ping" => {
             (json_bytes(&health_value(&cfg.base)), "application/json; charset=utf-8", "no-store", false)

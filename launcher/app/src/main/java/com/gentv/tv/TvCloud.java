@@ -8,46 +8,63 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URI;
 import java.io.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 
 /** Small foreground-only client for the GenTV API. */
 final class TvCloud {
-    /** Empty in builds without a configured GenTV API; every cloud feature is then off.
-     *  A self-hosted deployment can override this by replacing assets/gentv_fixed_api_url.txt
-     *  in the APK (and re-signing), without rebuilding the application. */
-    static final String BASE = resolveBase();
+    /** Ordered API candidates baked into `gentv_fixed_api_url.txt` (one per line).
+     *  The first working candidate whose /tv/health proves it is this GenTV Server
+     *  becomes BASE, so a failed public domain fails over to the backup automatically. */
+    static final List<String> BASES = resolveBases();
+    static volatile String BASE = BASES.isEmpty() ? "" : BASES.get(0);
+    private static long lastVerifyMs;
+    private static final long VERIFY_INTERVAL_MS = 60000L;
 
-    private static String resolveBase() {
-        String configured = BuildConfig.API_BASE_URL;
+    private static List<String> resolveBases() {
+        String pinned = "";
         try (InputStream in = TvCloud.class.getClassLoader().getResourceAsStream("gentv_fixed_api_url.txt")) {
             if (in != null) {
-                String pinned = new String(read(in, 512), java.nio.charset.Charset.forName("UTF-8")).trim();
-                if (!pinned.startsWith("__") && (pinned.startsWith("http://") || pinned.startsWith("https://"))) {
-                    return pinned.endsWith("/") ? pinned : pinned + "/";
-                }
+                pinned = new String(read(in, 4096), java.nio.charset.Charset.forName("UTF-8")).trim();
             }
         } catch (Exception ignored) {
         }
-        return configured;
+        String source = (!pinned.isEmpty() && !pinned.startsWith("__")) ? pinned : BuildConfig.API_BASE_URL;
+        List<String> out = new ArrayList<>();
+        for (String line : source.split("[\\r\\n]+")) {
+            String s = line.trim();
+            if (!s.startsWith("http://") && !s.startsWith("https://")) continue;
+            if (!s.endsWith("/")) s += "/";
+            if (!out.contains(s)) out.add(s);
+        }
+        return Collections.unmodifiableList(out);
     }
+
     private static final int MAX_RELEASE_NOTES_LENGTH = 8192;
     static final int DOWNLOAD_READ_TIMEOUT_MS = 30000;
     static final java.util.concurrent.ExecutorService IO = java.util.concurrent.Executors.newSingleThreadExecutor();
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences("gentv-cloud", Context.MODE_PRIVATE); }
-    static boolean enabled() { return !BASE.isEmpty(); }
+    static boolean enabled() { return !BASES.isEmpty(); }
     /** True when this build is pinned to a self-hosted plain-HTTP server (LAN deployment). */
-    static boolean cleartextServer() { return BASE.startsWith("http://"); }
-    /** True for a plain-HTTP URL on the configured self-hosted server origin (same host and port). */
-    static boolean selfHostedHttp(String url) {
-        return cleartextServer() && sameHttpOrigin(BASE, url);
+    static boolean cleartextServer() {
+        for (String b : BASES) if (b.startsWith("http://")) return true;
+        return false;
     }
-    /** Plain HTTP is accepted only for the pinned self-hosted server; everything else must be HTTPS. */
+    /** True for a plain-HTTP URL on any configured self-hosted server origin. */
+    static boolean selfHostedHttp(String url) {
+        if (!cleartextServer()) return false;
+        for (String b : BASES) if (sameHttpOrigin(b, url)) return true;
+        return false;
+    }
+    /** Plain HTTP is accepted only for the pinned self-hosted servers; everything else must be HTTPS. */
     static boolean schemeAllowed(String base, String value) {
         try {
-            URI root = new URI(base), uri = new URI(value);
+            URI uri = new URI(value);
             if ("https".equalsIgnoreCase(uri.getScheme())) return true;
-            return "http".equalsIgnoreCase(uri.getScheme()) && "http".equalsIgnoreCase(root.getScheme())
-                    && sameHttpOrigin(base, value);
+            return "http".equalsIgnoreCase(uri.getScheme())
+                    && (sameHttpOrigin(base, value) || selfHostedHttp(value));
         } catch (Exception invalid) { return false; }
     }
     private static boolean sameHttpOrigin(String base, String value) {
@@ -55,19 +72,118 @@ final class TvCloud {
             URI root = new URI(base), uri = new URI(value);
             int rootPort = root.getPort() == -1 ? 80 : root.getPort();
             int port = uri.getPort() == -1 ? 80 : uri.getPort();
-            return "http".equalsIgnoreCase(uri.getScheme()) && uri.getUserInfo() == null
+            return "http".equalsIgnoreCase(root.getScheme()) && "http".equalsIgnoreCase(uri.getScheme())
+                    && uri.getUserInfo() == null
                     && root.getHost() != null && root.getHost().equalsIgnoreCase(uri.getHost()) && rootPort == port;
         } catch (Exception invalid) { return false; }
     }
+
+    /** Replace a known candidate prefix with the currently active base. */
+    private static String rewriteToActive(String url, String active) {
+        for (String b : BASES) {
+            if (url.startsWith(b)) {
+                if (active.isEmpty()) return url;
+                return active + url.substring(b.length());
+            }
+        }
+        return null;
+    }
+    static boolean isSelfBase(String url) {
+        for (String b : BASES) if (url.startsWith(b)) return true;
+        return false;
+    }
+
+    /** Verify a candidate is genuinely this GenTV Server API, not an arbitrary 200 page. */
+    static boolean verifyBase(String base) { return verifyBase(base, BASES); }
+    static boolean verifyBase(String base, List<String> candidates) {
+        if (base == null || base.isEmpty()) return false;
+        HttpURLConnection c = null;
+        try {
+            c = TvHttp.open(new URL(base));
+            c.setConnectTimeout(5000); c.setReadTimeout(8000); c.setInstanceFollowRedirects(false);
+            c.setRequestProperty("User-Agent", "GenTV/" + BuildConfig.VERSION_NAME);
+            try (HttpResponse response = new HttpResponse(c)) {
+                if (response.status() != 200) return false;
+                JSONObject o = new JSONObject(new String(read(response.takeBody(), 4096),
+                        java.nio.charset.Charset.forName("UTF-8")));
+                if (!"gentv-server".equals(o.optString("service")) || !"ok".equals(o.optString("status"))) return false;
+                String version = o.optString("version");
+                if (!version.matches("\\d+\\.\\d+\\.\\d+.*")) return false;
+                String apiBase = o.optString("api_base");
+                if (!apiBase.endsWith("/tv/")) return false;
+                URI reported = new URI(apiBase);
+                boolean allowHttp = false;
+                for (String b : candidates) if (b.startsWith("http://")) allowHttp = true;
+                if ("http".equalsIgnoreCase(reported.getScheme()) && allowHttp) {
+                    if (reported.getUserInfo() != null || reported.getHost() == null) return false;
+                } else if (!"https".equalsIgnoreCase(reported.getScheme())) {
+                    return false;
+                }
+                for (String b : candidates) {
+                    if (reported.getHost().equalsIgnoreCase(new URI(b).getHost())) return true;
+                }
+                return false;
+            }
+        } catch (Exception invalid) {
+            return false;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private static String cachedBase() {
+        Context app = TvHttp.application();
+        if (app == null) return "";
+        String saved = prefs(app).getString("active_base", "");
+        return BASES.contains(saved) ? saved : "";
+    }
+    private static void saveCachedBase(String base) {
+        Context app = TvHttp.application();
+        if (app != null) prefs(app).edit().putString("active_base", base).apply();
+    }
+
+    /** Pick the first verified candidate; re-probes periodically and on demand. */
+    static synchronized String activeBase(boolean force) {
+        if (BASES.isEmpty()) return "";
+        long now = System.currentTimeMillis();
+        if (!force && !BASE.isEmpty() && now - lastVerifyMs < VERIFY_INTERVAL_MS) return BASE;
+        List<String> order = new ArrayList<>(BASES);
+        String cached = cachedBase();
+        if (!cached.isEmpty()) { order.remove(cached); order.add(0, cached); }
+        for (String b : order) {
+            if (verifyBase(b)) {
+                if (!BASE.equals(b)) { BASE = b; saveCachedBase(b); }
+                lastVerifyMs = now;
+                return b;
+            }
+        }
+        lastVerifyMs = now;
+        return BASE;
+    }
+
     static HttpURLConnection open(String url) throws IOException {
-        if (!enabled() || !url.startsWith(BASE)) throw new IOException("Unexpected API address");
-        HttpURLConnection c = TvHttp.open(new URL(url));
+        if (!enabled()) throw new IOException("Unexpected API address");
+        String target = rewriteToActive(url, activeBase(false));
+        if (target == null) throw new IOException("Unexpected API address");
+        HttpURLConnection c = TvHttp.open(new URL(target));
         c.setConnectTimeout(8000); c.setReadTimeout(15000); c.setInstanceFollowRedirects(false);
         c.setRequestProperty("User-Agent", "GenTV/" + BuildConfig.VERSION_NAME);
         return c;
     }
     static JSONObject json(String path) throws Exception {
-        return readJson(open(BASE + path), null, "HTTP ");
+        String active = activeBase(false);
+        if (active.isEmpty()) throw new IOException("Update service is not configured");
+        try {
+            return readJson(open(active + path), null, "HTTP ");
+        } catch (Exception failure) {
+            // A request failure may mean the current domain just died: force re-probe
+            // and retry once on the backup candidate.
+            String next = activeBase(true);
+            if (!next.isEmpty() && !next.equals(active)) {
+                return readJson(open(next + path), null, "HTTP ");
+            }
+            throw failure;
+        }
     }
     private static JSONObject readJson(HttpURLConnection connection, UpdateCheck check, String errorPrefix) throws Exception {
         try (HttpResponse response = new HttpResponse(connection)) {
@@ -90,7 +206,7 @@ final class TvCloud {
         return UpdateFailover.load(() -> {
             if (check != null) check.throwIfCancelled();
             try {
-                JSONObject primary = readJson(open(BASE + "update?platform=tv"), check, "HTTP ");
+                JSONObject primary = json("update?platform=tv");
                 validate(primary, context);
                 return primary;
             } catch (Exception failure) {
@@ -146,8 +262,10 @@ final class TvCloud {
         return connection;
     }
     static boolean allowedUpdateUrl(String url) {
-        if (enabled() && url.startsWith(BASE + "releases/")
-                && url.substring((BASE + "releases/").length()).matches("[A-Za-z0-9._-]+\\.apk")) return true;
+        for (String b : BASES) {
+            if (url.startsWith(b + "releases/")
+                    && url.substring((b + "releases/").length()).matches("[A-Za-z0-9._-]+\\.apk")) return true;
+        }
         return url.matches("https://github\\.com/Elaine-Lynn/GenTV/releases/download/"
                 + "v[0-9]+\\.[0-9]+\\.[0-9]+/gentv-tv-(?:[0-9]+\\.[0-9]+\\.[0-9]+|v[0-9]+\\.[0-9]+\\.[0-9]+-code[0-9]+)\\.apk");
     }
@@ -161,7 +279,7 @@ final class TvCloud {
             return connection;
         }
         if (!allowedUpdateUrl(url)) throw new IOException("Unexpected update URL");
-        if (url.startsWith(BASE + "releases/")) return followSelfHostedRelease(url);
+        if (isSelfBase(url)) return followSelfHostedRelease(url);
         return followGithubRelease(url);
     }
     /**
@@ -172,7 +290,7 @@ final class TvCloud {
     private static HttpURLConnection followSelfHostedRelease(String url) throws IOException {
         String current = url;
         for (int hop = 0; hop < 5; hop++) {
-            HttpURLConnection connection = current.startsWith(BASE) ? open(current) : external(current);
+            HttpURLConnection connection = isSelfBase(current) ? open(current) : external(current);
             connection.setInstanceFollowRedirects(false);
             connection.setReadTimeout(DOWNLOAD_READ_TIMEOUT_MS);
             boolean handedOff = false;
@@ -189,7 +307,7 @@ final class TvCloud {
                         || !("https".equalsIgnoreCase(next.getScheme()) || "http".equalsIgnoreCase(next.getScheme())))
                     throw new IOException("Unexpected update redirect");
                 String target = next.toString();
-                if (!target.startsWith(BASE)) {
+                if (!isSelfBase(target)) {
                     if (!"https".equalsIgnoreCase(next.getScheme())
                             || (next.getPort() != -1 && next.getPort() != 443))
                         throw new IOException("Unexpected update redirect");

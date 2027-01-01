@@ -83,7 +83,7 @@ class UpdateCheck(
 
     companion object {
         /** Empty when no API base is configured (then updates stay off). */
-        val LATEST_URL: String get() = if (FixedApi.base.isEmpty()) "" else FixedApi.base + "update?platform=mobile"
+        val LATEST_URL: String get() = if (FixedApi.bases.isEmpty()) "" else FixedApi.select() + "update?platform=mobile"
         /** Where "Get it" on the banner goes: the configured download page. */
         const val SITE_URL = com.gentv.mobile.BuildConfig.DOWNLOAD_URL
         const val PLAY_STORE = "com.android.vending"

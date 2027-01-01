@@ -54,8 +54,9 @@
 
     function fill(s) {
         cfg = s || {};
-        ['protocol', 'port', 'host', 'public_base_url', 'data_dir', 'official_api',
-            'external_resource_url', 'apk_download_base_url', 'apk_bake_url'].forEach(function (k) {
+        ['protocol', 'port', 'host', 'public_base_url', 'public_base_url_2', 'data_dir',
+            'official_api', 'official_api_2', 'proxy_url', 'external_resource_url',
+            'apk_download_base_url', 'apk_bake_url'].forEach(function (k) {
                 var el = $(k);
                 if (el) el.value = cfg[k] == null ? '' : cfg[k];
             });
@@ -69,6 +70,11 @@
             if (!d.ok) throw new Error(d.error || '加载失败');
             setConn(true, '已连接');
             fill(d.settings);
+            // d.settings is the Settings object (no public_page field); the download
+            // page link is reported by the status payload.
+            if (d.status && d.status.public_page) {
+                $('public-page-link').href = d.status.public_page;
+            }
             var fp = d.signing.fingerprint;
             $('fingerprint').textContent = fp ? fp.slice(0, 16) + '…' : '未生成';
             $('fingerprint').className = 'badge ' + (fp ? 'ok' : 'err');
@@ -111,8 +117,11 @@
             port: Number($('port').value),
             host: $('host').value.trim(),
             public_base_url: $('public_base_url').value.trim(),
+            public_base_url_2: $('public_base_url_2').value.trim(),
             data_dir: $('data_dir').value.trim(),
             official_api: $('official_api').value.trim(),
+            official_api_2: $('official_api_2').value.trim(),
+            proxy_url: $('proxy_url').value.trim(),
             external_resource_url: $('external_resource_url').value.trim(),
             apk_download_base_url: $('apk_download_base_url').value.trim(),
             apk_bake_url: $('apk_bake_url').value.trim()
@@ -136,12 +145,22 @@
         api('/api/admin/sync/start', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ official_api: $('official_api').value.trim() })
+            body: JSON.stringify({
+                official_api: $('official_api').value.trim(),
+                official_api_2: $('official_api_2').value.trim()
+            })
         }).then(function (r) { return r.json(); }).then(function (d) {
             if (!d.ok) { $('sync-btn').disabled = false; notify(d.error || '同步启动失败', false); return; }
             notify('已开始同步官方资源');
             pollSync(d.sync);
         }).catch(function (e) { $('sync-btn').disabled = false; notify(e.message || '同步启动失败', false); });
+    }
+
+    function stopSync() {
+        api('/api/admin/sync/stop', { method: 'POST' })
+            .then(function (r) { return r.json(); }).then(function (d) {
+                if (d.ok) notify('正在停止同步…');
+            }).catch(function (e) { notify(e.message || '停止失败', false); });
     }
 
     function pollSync(s) {
@@ -151,8 +170,9 @@
             $('sync-bar').style.width = (x.percent || 0) + '%';
             $('sync-msg').textContent = (x.phase || 'idle') + ' · ' + (x.message || '');
             $('sync-log').textContent = (x.logs || []).join('\n');
+            $('sync-btn').disabled = !!x.running;
+            $('sync-stop-btn').disabled = !x.running;
             if (x.running) return;
-            $('sync-btn').disabled = false;
             if (x.phase === 'done') notify(x.message || '资源同步完成');
             else if (x.phase === 'error') notify(x.message || '同步失败', false);
         }
@@ -296,9 +316,12 @@
         var rows = [
             ['监听地址', s.listen],
             ['对外 API', s.api_base],
+            ['备用公网 API', s.api_bases && s.api_bases.length > 1 ? s.api_bases.slice(1).join(' · ') : '（未设置）'],
             ['APK 写入地址', s.apk_bake_url],
             ['共享资源目录', s.data_dir],
             ['官方 API', s.official_api],
+            ['备用官方 API', s.official_apis && s.official_apis.length > 1 ? s.official_apis.slice(1).join(' · ') : '（未设置）'],
+            ['出站代理', s.proxy_url || '（未设置）'],
             ['外部资源地址', s.external_resource_url || '（未设置，使用共享目录）'],
             ['APK 下载地址', s.apk_download_base_url ? '外部 302 · ' + s.apk_download_base_url : '本地（服务器烤包）'],
             ['媒体文件', s.media_files],
@@ -322,6 +345,7 @@
     window.switchTab = switchTab;
     window.saveConfig = saveConfig;
     window.startSync = startSync;
+    window.stopSync = stopSync;
     window.testExternal = testExternal;
     window.generateSigning = generateSigning;
     window.bakeApk = bakeApk;

@@ -92,7 +92,7 @@ async fn main() {
                 .route("/tv/report/export.csv", any(report_route))
                 .fallback(http::dispatch)
                 .with_state(st);
-            let addr: SocketAddr = format!("{}:{}", cfg.host, cfg.port).parse().expect("invalid GENTV_HOST/PORT");
+            let addr: SocketAddr = format!("{}:{}", cfg.host, cfg.port).parse().expect("invalid host/port in settings.json");
             let listener = tokio::net::TcpListener::bind(addr).await.expect("cannot bind");
             eprintln!("gentv-server listening on {addr}, state={}", cfg.state.display());
             axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())

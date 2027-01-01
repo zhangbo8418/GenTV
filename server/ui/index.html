@@ -78,7 +78,7 @@
                         <div class="field">
                             <label for="port">监听端口</label>
                             <div>
-                                <input id="port" type="number" min="1" max="65535" placeholder="18765">
+                                <input id="port" type="number" min="1" max="65535" placeholder="20270">
                                 <div class="hint">修改端口后需重启套件生效。</div>
                             </div>
                         </div>
@@ -94,6 +94,13 @@
                             <div>
                                 <input id="public_base_url" placeholder="留空自动由协议 + 地址 + 端口生成">
                                 <div class="hint">经反向代理访问时填写完整地址，例如 https://gentv.example.com/tv/。内网直连时可在浏览器打开 <code>http://服务器地址:端口/tv/</code> 验证，返回 <code>{"status":"ok"}</code> 说明服务正常且该地址可被设备访问。</div>
+                            </div>
+                        </div>
+                        <div class="field">
+                            <label for="public_base_url_2">备用公网 API 地址（可选）</label>
+                            <div>
+                                <input id="public_base_url_2" placeholder="留空则只使用主地址">
+                                <div class="hint">主地址与备用地址会一起写入 APK。客户端会先访问 <code>/tv/health</code> 校验 <code>service=gentv-server</code>、<code>status=ok</code> 与版本号，确认是本服务端 API 后才使用；主域名失效时自动切换到备用地址。</div>
                             </div>
                         </div>
                         <div class="field">
@@ -120,9 +127,24 @@
                                 <div class="hint">默认 <code>https://api.gentv.app/tv/</code>，也可以填写自己的镜像地址。</div>
                             </div>
                         </div>
+                        <div class="field">
+                            <label for="official_api_2">备用官方 API 地址（可选）</label>
+                            <div>
+                                <input id="official_api_2" placeholder="留空则只使用主官方 API">
+                                <div class="hint">主地址不可达或返回的不是有效 GenTV API 数据时，自动尝试备用地址。</div>
+                            </div>
+                        </div>
+                        <div class="field">
+                            <label for="proxy_url">出站代理（可选）</label>
+                            <div>
+                                <input id="proxy_url" placeholder="例如 http://127.0.0.1:7890">
+                                <div class="hint">仅供官方资源同步使用，写在配置文件中，不设置环境变量。</div>
+                            </div>
+                        </div>
                         <div class="actions">
                             <button class="btn ghost" onclick="saveConfig()">保存地址</button>
                             <button class="btn primary" id="sync-btn" onclick="startSync()">立即同步官方资源</button>
+                            <button class="btn ghost" id="sync-stop-btn" onclick="stopSync()" disabled>停止同步</button>
                         </div>
                         <div class="progress"><div id="sync-bar"></div></div>
                         <div class="status-line" id="sync-msg">空闲</div>
@@ -157,7 +179,7 @@
                             <label for="apk_bake_url">写入 APK 的地址</label>
                             <div>
                                 <input id="apk_bake_url" placeholder="留空则使用对外 API 地址">
-                                <div class="hint">例如 <code>http://192.168.1.10:18765/tv/</code>。必须是电视/手机能访问到的局域网地址（不要填 127.0.0.1）；内网 http 地址可直接使用，套件内置客户端只对该地址放行明文连接。可在设备浏览器打开该地址，返回 <code>{"status":"ok"}</code> 即连通。</div>
+                                <div class="hint">例如 <code>http://192.168.1.10:20270/tv/</code>。必须是电视/手机能访问到的局域网地址（不要填 127.0.0.1）；内网 http 地址可直接使用，套件内置客户端只对该地址放行明文连接。可在设备浏览器打开该地址，返回 <code>{"status":"ok"}</code> 即连通。</div>
                             </div>
                         </div>
                         <div class="field">

@@ -25,8 +25,8 @@ if [ -d "${TARGET}/ui" ]; then
   chmod 755 "${TARGET}/ui"/*.cgi 2>/dev/null || true
 fi
 
-PORT="${wizard_port:-18765}"
-case "${PORT}" in ''|*[!0-9]*) PORT=18765 ;; esac
+PORT="${wizard_port:-20270}"
+case "${PORT}" in ''|*[!0-9]*) PORT=20270 ;; esac
 PROTOCOL="${wizard_protocol:-http}"
 HOST="${wizard_host:-}"
 if [ -z "${HOST}" ]; then
@@ -67,9 +67,13 @@ if [ ! -f "${SETTINGS}" ]; then
   "port": ${PORT},
   "host": "${HOST}",
   "public_base_url": "${PUBLIC_URL}",
+  "public_base_url_2": "",
   "data_dir": "${DATA_DIR}",
   "official_api": "${OFFICIAL_API}",
+  "official_api_2": "",
+  "proxy_url": "",
   "external_resource_url": "${EXTERNAL_URL}",
+  "apk_download_base_url": "",
   "apk_bake_url": ""
 }
 EOF
@@ -85,15 +89,9 @@ if [ -d "${TARGET}/ui" ]; then
   ln -sf "${PACKAGE_VAR}/ui-port.txt" "${TARGET}/ui/port.txt"
 fi
 
-{
-  echo "GENTV_SETTINGS_FILE=${SETTINGS}"
-  echo "GENTV_DATA_DIR=${DATA_DIR}"
-  echo "GENTV_PORT=${PORT}"
-  if [ -x "${TARGET}/jre/bin/java" ]; then
-    echo "JAVA_HOME=${TARGET}/jre"
-  fi
-} > "${PACKAGE_ETC}/GenTVServer.env"
-chmod 644 "${PACKAGE_ETC}/GenTVServer.env"
+# Runtime config is exclusively ${SETTINGS}; remove any legacy environment file
+# so DSM's package environment panel stays clean.
+rm -f "${PACKAGE_ETC}/GenTVServer.env"
 
 # DSM runs install scripts as root; hand the writable directories to the
 # package user so the service and the admin UI can persist settings/resources.

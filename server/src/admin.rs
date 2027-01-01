@@ -60,9 +60,10 @@ pub fn handle(
                 return Some(json_response(StatusCode::BAD_REQUEST, &json!({"ok": false, "error": "配置 JSON 无效"})));
             };
             let mut next = settings.clone();
-            for key in ["protocol", "host", "public_base_url", "data_dir", "official_api",
-                "external_resource_url", "apk_download_base_url", "apk_bake_url", "signing_cert",
-                "signing_key", "report_user", "report_password_sha256", "admin_token"] {
+            for key in ["protocol", "host", "public_base_url", "public_base_url_2", "data_dir",
+                "official_api", "official_api_2", "proxy_url", "external_resource_url",
+                "apk_download_base_url", "apk_bake_url", "signing_cert", "signing_key",
+                "report_user", "report_password_sha256", "admin_token"] {
                 if let Some(v) = incoming.get(key).and_then(Value::as_str) { set_field(&mut next, key, v.trim().to_string()); }
             }
             if let Some(p) = incoming.get("port").and_then(Value::as_u64) { next.port = p as u16; }
@@ -83,17 +84,29 @@ pub fn handle(
         }
         (Method::POST, "/api/admin/sync/start") => {
             let mut use_settings = settings.clone();
-            if let Some(api) = body_json(body).get("official_api").and_then(Value::as_str).map(|s| s.trim().to_string()) {
-                if !api.is_empty() && (api.starts_with("http://") || api.starts_with("https://")) {
-                    use_settings.official_api = api;
-                    let _ = use_settings.save_for_cfg(&st.cfg);
-                    if let Ok(mut guard) = st.settings.write() { *guard = use_settings.clone(); }
+            let body = body_json(body);
+            let mut changed = false;
+            for key in ["official_api", "official_api_2"] {
+                if let Some(api) = body.get(key).and_then(Value::as_str).map(|s| s.trim().to_string()) {
+                    if (api.is_empty() || api.starts_with("http://") || api.starts_with("https://")) {
+                        if key == "official_api" { use_settings.official_api = api; }
+                        else { use_settings.official_api_2 = api; }
+                        changed = true;
+                    }
                 }
+            }
+            if changed {
+                let _ = use_settings.save_for_cfg(&st.cfg);
+                if let Ok(mut guard) = st.settings.write() { *guard = use_settings.clone(); }
             }
             match st.sync.start(st.cfg.clone(), use_settings) {
                 Ok(()) => Some(json_response(StatusCode::OK, &json!({"ok": true, "sync": st.sync.status()}))),
                 Err(err) => Some(json_response(StatusCode::BAD_REQUEST, &json!({"ok": false, "error": err}))),
             }
+        }
+        (Method::POST, "/api/admin/sync/stop") => {
+            st.sync.cancel();
+            Some(json_response(StatusCode::OK, &json!({"ok": true, "sync": st.sync.status()})))
         }
         (Method::GET, "/api/admin/sync/status") => {
             Some(json_response(StatusCode::OK, &json!({"ok": true, "sync": st.sync.status()})))
@@ -183,8 +196,11 @@ fn set_field(s: &mut Settings, key: &str, value: String) {
         "protocol" => s.protocol = value,
         "host" => s.host = value,
         "public_base_url" => s.public_base_url = value,
+        "public_base_url_2" => s.public_base_url_2 = value,
         "data_dir" => s.data_dir = value,
         "official_api" => s.official_api = value,
+        "official_api_2" => s.official_api_2 = value,
+        "proxy_url" => s.proxy_url = value,
         "external_resource_url" => s.external_resource_url = value,
         "apk_download_base_url" => s.apk_download_base_url = value,
         "apk_bake_url" => s.apk_bake_url = value,
@@ -210,9 +226,12 @@ pub(crate) fn status_payload(cfg: &crate::config::Config, settings: &Settings) -
         "ok": true,
         "listen": format!("{}:{}", cfg.host, cfg.port),
         "api_base": settings.public_base_url(),
+        "api_bases": settings.api_bases(),
         "apk_bake_url": settings.api_base(),
         "data_dir": settings.data_dir,
         "official_api": settings.official_root(),
+        "official_apis": settings.official_roots(),
+        "proxy_url": settings.proxy_url,
         "external_resource_url": settings.external_resource_url,
         "apk_download_base_url": settings.apk_download_base_url,
         "media_files": count_files(&media),
@@ -223,6 +242,14 @@ pub(crate) fn status_payload(cfg: &crate::config::Config, settings: &Settings) -
 }
 
 pub(crate) fn public_page_url(settings: &Settings) -> String {
+    // Derive from the configured public API origin so the download page link
+    // matches the exact address clients use (e.g. http://192.168.31.6:20270/).
+    let base = settings.public_base_url();
+    if let Some(origin) = base.split("/tv/").next() {
+        if origin.starts_with("http://") || origin.starts_with("https://") {
+            return format!("{}/", origin.trim_end_matches('/'));
+        }
+    }
     let proto = if settings.protocol == "https" { "https" } else { "http" };
     let host = settings.host.trim();
     let host = if host.is_empty() { "127.0.0.1" } else { host };

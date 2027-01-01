@@ -753,7 +753,7 @@ public final class CloudSettingsActivity extends Activity {
                 });
             } catch(Exception e) {
                 android.util.Log.w("GenTV.Update", "Update download failed", e); file.delete();
-                if (tryBackup && url.startsWith(TvCloud.BASE + "releases/")) {
+                if (tryBackup && TvCloud.isSelfBase(url)) {
                     try {
                         JSONObject backup = TvCloud.backupUpdateManifest(this);
                         if (backup.getLong("versionCode") != version || !hash.equalsIgnoreCase(backup.getString("sha256")))

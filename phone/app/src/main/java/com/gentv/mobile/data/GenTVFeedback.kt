@@ -105,7 +105,7 @@ class GenTVFeedback(
 
     companion object {
         /** Empty when no API base is configured; otherwise the baked server's feedback endpoint. */
-        val ENDPOINT: String get() = if (FixedApi.base.isEmpty()) "" else FixedApi.base + "feedback"
+        val ENDPOINT: String get() = if (FixedApi.bases.isEmpty()) "" else FixedApi.select() + "feedback"
 
         /** GenTV application name included in feedback requests. */
         const val APP_NAME = "GenTV"

@@ -24,6 +24,7 @@ mod unit {
             base: "http://127.0.0.1:18765/tv".into(),
             state: root.join("state"),
             extensions: root.join("extensions"),
+            target: root.to_path_buf(),
             host: "127.0.0.1".into(),
             port: 18765,
             amap_key: String::new(),
@@ -222,14 +223,42 @@ mod unit {
         s.port = 18888;
         fs::create_dir_all(root.join("state")).unwrap();
         s.save(&root.join("state")).unwrap();
-        let cfg = cfg(&root);
-        let loaded = crate::settings::Settings::load(&cfg);
+        let loaded = crate::settings::Settings::load_file(&root.join("state/settings.json"));
         assert_eq!(loaded.host, "192.168.1.10");
         assert_eq!(loaded.port, 18888);
         assert!(crate::settings::validate(&loaded).is_ok());
         let mut bad = loaded.clone();
         bad.protocol = "ftp".into();
         assert!(crate::settings::validate(&bad).is_err());
+    }
+
+    #[test]
+    fn two_public_bases_and_backup_official_api_are_ordered_and_validated() {
+        let mut s = crate::settings::Settings {
+            protocol: "https".into(), port: 443, host: "a.example.com".into(),
+            public_base_url: "https://a.example.com/tv/".into(),
+            public_base_url_2: "https://b.example.com/tv/".into(),
+            official_api: "https://api.gentv.app/tv".into(),
+            official_api_2: "https://mirror.example.com/tv".into(),
+            ..Default::default()
+        };
+        assert_eq!(s.api_bases(), vec!["https://a.example.com/tv/", "https://b.example.com/tv/"]);
+        assert_eq!(s.api_base(), "https://a.example.com/tv/");
+        assert_eq!(s.official_roots(), vec!["https://api.gentv.app/tv/", "https://mirror.example.com/tv/"]);
+        // Duplicate backup collapses, and apk_bake_url takes precedence as the primary candidate.
+        s.public_base_url_2 = "https://a.example.com/tv/".into();
+        assert_eq!(s.api_bases(), vec!["https://a.example.com/tv/"]);
+        s.apk_bake_url = "http://192.168.31.6:20270/tv/".into();
+        s.public_base_url_2 = "https://b.example.com/tv".into();
+        assert_eq!(s.api_bases(), vec!["http://192.168.31.6:20270/tv/", "https://b.example.com/tv/"]);
+        assert_eq!(crate::apk::normalize_baked_urls(&s.api_bases().join("\n")).unwrap(),
+            "http://192.168.31.6:20270/tv/\nhttps://b.example.com/tv/");
+        s.public_base_url_2 = "not-a-url".into();
+        assert!(crate::settings::validate(&s).is_err());
+        assert_eq!(crate::settings::Settings::default().port, 20270);
+        assert_eq!(crate::admin::public_page_url(&s), "https://a.example.com/");
+        s.public_base_url = "http://192.168.31.6:20270/tv/".into();
+        assert_eq!(crate::admin::public_page_url(&s), "http://192.168.31.6:20270/");
     }
 
     #[test]

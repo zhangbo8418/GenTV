@@ -14,16 +14,9 @@ BIN="${TARGET}/bin/gentv-server"
 PID_FILE="${PACKAGE_VAR}/gentv-server.pid"
 LOG_FILE="${PACKAGE_VAR}/gentv-server.log"
 SETTINGS="${PACKAGE_VAR}/settings.json"
-ENV_FILE="${PACKAGE_ETC}/GenTVServer.env"
 
 ensure_dirs() {
   mkdir -p "${PACKAGE_VAR}" "${PACKAGE_VAR}/backups" "${PACKAGE_TMP}" "${PACKAGE_ETC}"
-}
-
-load_env() {
-  if [ -f "${ENV_FILE}" ]; then
-    . "${ENV_FILE}"
-  fi
 }
 
 json_field() {
@@ -42,7 +35,6 @@ is_running() {
 
 do_start() {
   ensure_dirs
-  load_env
   if is_running; then
     echo "${PACKAGE} already running"
     exit 0
@@ -52,7 +44,7 @@ do_start() {
     exit 1
   fi
   PORT="$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "${SETTINGS}" 2>/dev/null | head -n 1 || true)"
-  PORT="${PORT:-${GENTV_PORT:-18765}}"
+  PORT="${PORT:-20270}"
   # Shared resource root: the declared DSM shared folder "GenTV", exposed at
   # /var/packages/GenTVServer/shares/GenTV (symlink to the real volume).
   SHARE_DIR="${PACKAGE_DIR}/shares/GenTV"
@@ -83,26 +75,8 @@ do_start() {
     ln -sf "${PACKAGE_VAR}/ui-port.txt" "${TARGET}/ui/port.txt" 2>/dev/null || true
   fi
 
-  export PORT
-  export GENTV_PORT="${PORT}"
-  export GENTV_DATA_DIR="${DATA_DIR}"
-  export GENTV_SETTINGS_FILE="${SETTINGS}"
-  export GENTV_TARGET_DIR="${TARGET}"
-  export GENTV_BACKUP_DIR="${PACKAGE_VAR}/backups"
-  export GENTV_HOST="${GENTV_HOST:-0.0.0.0}"
-  export HOME="${PACKAGE_VAR}"
-  export LANG=en_US.UTF-8
-  # Optional outbound proxy (set e.g. HTTPS_PROXY=http://host:port in GenTVServer.env)
-  # for NAS networks that cannot reach api.gentv.app directly.
-  for proxy_var in HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy; do
-    eval "proxy_val=\${${proxy_var}:-}"
-    if [ -n "${proxy_val:-}" ]; then export "${proxy_var}=${proxy_val}"; fi
-  done
-  export TMPDIR="${PACKAGE_TMP}"
-  if [ -x "${TARGET}/jre/bin/java" ]; then
-    export JAVA_HOME="${TARGET}/jre"
-    export PATH="${JAVA_HOME}/bin:${PATH}"
-  fi
+  # No runtime environment variables are exported: all configuration (port,
+  # shared folder, proxy, addresses) comes from ${SETTINGS}.
   cd "${TARGET}"
   nohup "${BIN}" serve >"${LOG_FILE}" 2>&1 &
   echo $! >"${PID_FILE}"

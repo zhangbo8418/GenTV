@@ -37,16 +37,17 @@ import okio.ByteString;
 
 /** Supplies DNS for GenTV HTTPS connections while keeping the original URL and TLS hostname. */
 final class TvHttp {
-    private static final HttpUrl API = HttpUrl.parse(TvCloud.BASE);
     private static volatile Context application;
 
     private TvHttp() {}
 
     static void initialize(Context context) { application = context.getApplicationContext(); }
+    static Context application() { return application; }
 
     static HttpURLConnection open(URL url) throws IOException {
-        if (API != null && "https".equalsIgnoreCase(url.getProtocol())
-                && API.host().equalsIgnoreCase(url.getHost())) {
+        HttpUrl api = HttpUrl.parse(TvCloud.BASE);
+        if (api != null && "https".equalsIgnoreCase(url.getProtocol())
+                && api.host().equalsIgnoreCase(url.getHost())) {
             return ApiConnections.FACTORY.open(url);
         }
         HttpURLConnection connection = (HttpURLConnection) url.openConnection();
@@ -74,7 +75,9 @@ final class TvHttp {
                     ipv4(223, 5, 5, 5), ipv4(223, 6, 6, 6));
             Dns secondary = doh(bootstrap, "https://doh.pub/dns-query",
                     ipv4(1, 12, 12, 12), ipv4(119, 29, 29, 29));
-            Dns dns = new FallbackDns(API.host(), Dns.SYSTEM, primary, secondary, new AddressCache(),
+            HttpUrl api = HttpUrl.parse(TvCloud.BASE);
+            String apiHost = api == null ? "" : api.host();
+            Dns dns = new FallbackDns(apiHost, Dns.SYSTEM, primary, secondary, new AddressCache(),
                     SystemClock::elapsedRealtime, FallbackDns.SYSTEM_TIMEOUT_MS);
             return new OkUrlFactory(clientBuilder().dns(dns).followSslRedirects(false).build());
         }

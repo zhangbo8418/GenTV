@@ -1,7 +1,9 @@
+use crate::settings::{Settings, SYNO_PACKAGE_DIR};
 use std::collections::HashMap;
-use std::env;
 use std::path::PathBuf;
 
+/// Runtime configuration derived exclusively from `settings.json`.
+/// No runtime environment variables are read (they conflict with DSM's package UI).
 #[derive(Clone, Debug)]
 pub struct Config {
     pub media: PathBuf,
@@ -11,6 +13,8 @@ pub struct Config {
     pub base: String,
     pub state: PathBuf,
     pub extensions: PathBuf,
+    /// Package installation target (bin/, jre/, client/, apktool/).
+    pub target: PathBuf,
     pub host: String,
     pub port: u16,
     pub amap_key: String,
@@ -30,67 +34,54 @@ pub struct Config {
     pub analytics_max_events_per_device: usize,
 }
 
-fn env_path(name: &str, default: PathBuf) -> PathBuf {
-    env::var(name).map(PathBuf::from).unwrap_or(default)
-}
-
 impl Config {
     pub fn load() -> Self {
         let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let shared = env::var("GENTV_DATA_DIR").ok().filter(|s| !s.trim().is_empty()).map(PathBuf::from);
+        let syno = PathBuf::from(SYNO_PACKAGE_DIR);
+        let on_syno = syno.is_dir();
+        let package_var = if on_syno { syno.join("var") } else { here.join("var") };
+        let settings = Settings::load_file(&Settings::canonical_file());
+        let shared = if !settings.data_dir.trim().is_empty() {
+            Some(PathBuf::from(settings.data_dir.trim()))
+        } else if on_syno && syno.join("shares/GenTV").exists() {
+            Some(syno.join("shares/GenTV"))
+        } else {
+            None
+        };
         // Shared folder layout mirrors the official /tv/ resource paths so the same
         // directory can be published directly through Alist or another 302 target.
         let media = shared.as_ref().map(|d| d.join("wallpapers"))
-            .unwrap_or_else(|| env_path("WALLPAPER_DIR", here.join("wallpaper").join("media")));
+            .unwrap_or_else(|| here.join("wallpaper").join("media"));
         let state = shared.as_ref().map(|d| d.join("state"))
-            .unwrap_or_else(|| env_path("GENTV_STATE_DIR", PathBuf::from("/var/lib/gentv-tv")));
+            .unwrap_or_else(|| package_var.join("state"));
         let extensions = shared.as_ref().map(|d| d.join("extensions"))
-            .unwrap_or_else(|| env_path("EXTENSIONS_DIR", here.join("wallpaper").join("extensions")));
-        let base = env::var("PUBLIC_BASE_URL")
-            .unwrap_or_else(|_| "https://api.gentv.app/tv".to_string())
-            .trim_end_matches('/')
-            .to_string();
-        let mut analytics_key_files = HashMap::new();
-        for app in ["GENTV_TV", "GENTV_MOBILE", "GENTV_AGENT"] {
-            if let Ok(path) = env::var(format!("GENTV_ANALYTICS_{app}_KEY_FILE")) {
-                analytics_key_files.insert(app.to_lowercase(), PathBuf::from(path));
-            }
-        }
-        let app_icon_image_hosts = env::var("APP_ICON_IMAGE_HOSTS")
-            .unwrap_or_else(|_| "imgzm.qun7.com".to_string())
-            .split(',')
-            .map(|s| s.trim().to_lowercase())
-            .filter(|s| !s.is_empty())
-            .collect();
+            .unwrap_or_else(|| here.join("wallpaper").join("extensions"));
+        let target = if on_syno { syno.join("target") } else { here.clone() };
         Self {
             media,
             shared_root: shared,
-            base,
+            base: settings.public_base_url(),
             state,
             extensions,
-            host: env::var("GENTV_HOST").unwrap_or_else(|_| "127.0.0.1".to_string()),
-            port: env::var("PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(18765),
-            amap_key: env::var("AMAP_WEB_SERVICE_KEY").unwrap_or_default().trim().to_string(),
-            analytics_key_files,
-            report_users_json: env::var("GENTV_REPORT_USERS_JSON").unwrap_or_else(|_| "{}".to_string()),
-            report_password_sha256: env::var("GENTV_REPORT_PASSWORD_SHA256").unwrap_or_default(),
-            report_user: env::var("GENTV_REPORT_USER").unwrap_or_else(|_| "admin".to_string()),
-            app_icon_source_url: env::var("APP_ICON_SOURCE_URL")
-                .unwrap_or_else(|_| "http://zmapi.dangbei.net/v2/appinfo?2".to_string()),
-            app_icon_image_hosts,
-            github_token: env::var("GENTV_GITHUB_TOKEN").unwrap_or_default().trim().to_string(),
-            require_all_db: env::var("GENTV_REQUIRE_ALL_DB").as_deref() == Ok("1"),
-            backup_dir: env_path("GENTV_BACKUP_DIR", PathBuf::from("/var/backups/gentv-tv")),
-            keep_snapshots: env::var("GENTV_KEEP_SNAPSHOTS")
-                .ok().and_then(|v| v.parse().ok()).unwrap_or(14).max(1),
-            analytics_flush_interval: env::var("GENTV_ANALYTICS_FLUSH_INTERVAL")
-                .ok().and_then(|v| v.parse().ok()).unwrap_or(15.0),
-            analytics_flush_bytes: env::var("GENTV_ANALYTICS_FLUSH_BYTES")
-                .ok().and_then(|v| v.parse().ok()).unwrap_or(256 * 1024),
-            analytics_max_spool_bytes: env::var("GENTV_ANALYTICS_MAX_SPOOL_BYTES")
-                .ok().and_then(|v| v.parse().ok()).unwrap_or(16 * 1024 * 1024),
-            analytics_max_events_per_device: env::var("GENTV_ANALYTICS_MAX_EVENTS_PER_DEVICE")
-                .ok().and_then(|v| v.parse().ok()).unwrap_or(60),
+            target,
+            // Always bind all interfaces so LAN clients can reach the server.
+            host: "0.0.0.0".into(),
+            port: settings.port,
+            amap_key: String::new(),
+            analytics_key_files: HashMap::new(),
+            report_users_json: "{}".into(),
+            report_password_sha256: settings.report_password_sha256.clone(),
+            report_user: settings.report_user.clone(),
+            app_icon_source_url: "http://zmapi.dangbei.net/v2/appinfo?2".into(),
+            app_icon_image_hosts: vec!["imgzm.qun7.com".into()],
+            github_token: String::new(),
+            require_all_db: false,
+            backup_dir: package_var.join("backups"),
+            keep_snapshots: 14,
+            analytics_flush_interval: 15.0,
+            analytics_flush_bytes: 256 * 1024,
+            analytics_max_spool_bytes: 16 * 1024 * 1024,
+            analytics_max_events_per_device: 60,
         }
     }
     pub fn extensions_root(&self) -> PathBuf { self.extensions.clone() }

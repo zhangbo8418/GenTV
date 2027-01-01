@@ -61,7 +61,17 @@ object UpdateDownload {
 
     fun download(info: UpdateInfo, file: File, progress: (Long) -> Unit, active: () -> Unit) {
         require(info.installable)
+        // Refresh the active public address before downloading; tests that override
+        // apiBase directly keep their custom value.
+        val selected = FixedApi.select()
+        if (apiBase == FixedApi.bases.firstOrNull() && selected.isNotEmpty()) apiBase = selected
         var url = info.url
+        for (candidate in FixedApi.bases) {
+            if (url.startsWith(candidate + "releases/") && apiBase != candidate) {
+                url = apiBase + url.substring(candidate.length)
+                break
+            }
+        }
         var hop = 0
         while (true) {
             val connection = URL(url).openConnection() as HttpURLConnection
