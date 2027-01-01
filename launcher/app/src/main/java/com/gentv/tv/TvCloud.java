@@ -35,6 +35,30 @@ final class TvCloud {
     static final java.util.concurrent.ExecutorService IO = java.util.concurrent.Executors.newSingleThreadExecutor();
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences("gentv-cloud", Context.MODE_PRIVATE); }
     static boolean enabled() { return !BASE.isEmpty(); }
+    /** True when this build is pinned to a self-hosted plain-HTTP server (LAN deployment). */
+    static boolean cleartextServer() { return BASE.startsWith("http://"); }
+    /** True for a plain-HTTP URL on the configured self-hosted server origin (same host and port). */
+    static boolean selfHostedHttp(String url) {
+        return cleartextServer() && sameHttpOrigin(BASE, url);
+    }
+    /** Plain HTTP is accepted only for the pinned self-hosted server; everything else must be HTTPS. */
+    static boolean schemeAllowed(String base, String value) {
+        try {
+            URI root = new URI(base), uri = new URI(value);
+            if ("https".equalsIgnoreCase(uri.getScheme())) return true;
+            return "http".equalsIgnoreCase(uri.getScheme()) && "http".equalsIgnoreCase(root.getScheme())
+                    && sameHttpOrigin(base, value);
+        } catch (Exception invalid) { return false; }
+    }
+    private static boolean sameHttpOrigin(String base, String value) {
+        try {
+            URI root = new URI(base), uri = new URI(value);
+            int rootPort = root.getPort() == -1 ? 80 : root.getPort();
+            int port = uri.getPort() == -1 ? 80 : uri.getPort();
+            return "http".equalsIgnoreCase(uri.getScheme()) && uri.getUserInfo() == null
+                    && root.getHost() != null && root.getHost().equalsIgnoreCase(uri.getHost()) && rootPort == port;
+        } catch (Exception invalid) { return false; }
+    }
     static HttpURLConnection open(String url) throws IOException {
         if (!enabled() || !url.startsWith(BASE)) throw new IOException("Unexpected API address");
         HttpURLConnection c = TvHttp.open(new URL(url));
@@ -137,14 +161,45 @@ final class TvCloud {
             return connection;
         }
         if (!allowedUpdateUrl(url)) throw new IOException("Unexpected update URL");
-        if (url.startsWith(BASE + "releases/")) {
-            HttpURLConnection connection = open(url);
-            // Self-hosted deployments may redirect releases to an Alist direct link.
-            connection.setInstanceFollowRedirects(true);
-            connection.setReadTimeout(DOWNLOAD_READ_TIMEOUT_MS);
-            return connection;
-        }
+        if (url.startsWith(BASE + "releases/")) return followSelfHostedRelease(url);
         return followGithubRelease(url);
+    }
+    /**
+     * Self-hosted deployments may redirect releases to an Alist/direct link (often
+     * HTTP -> HTTPS). HttpURLConnection refuses cross-protocol redirects, so follow
+     * them by hand; a redirect may leave the server only over plain HTTPS.
+     */
+    private static HttpURLConnection followSelfHostedRelease(String url) throws IOException {
+        String current = url;
+        for (int hop = 0; hop < 5; hop++) {
+            HttpURLConnection connection = current.startsWith(BASE) ? open(current) : external(current);
+            connection.setInstanceFollowRedirects(false);
+            connection.setReadTimeout(DOWNLOAD_READ_TIMEOUT_MS);
+            boolean handedOff = false;
+            try {
+                int status = connection.getResponseCode();
+                if (status == 200) { handedOff = true; return connection; }
+                HttpResponse.discard(connection, status);
+                String location = connection.getHeaderField("Location");
+                if ((status != 301 && status != 302 && status != 303 && status != 307 && status != 308)
+                        || location == null) throw new HttpStatusException(status, "Update download HTTP " + status);
+                URI next;
+                try { next = URI.create(current).resolve(location); } catch (Exception bad) { throw new IOException("Invalid redirect", bad); }
+                if (next.getUserInfo() != null || next.getHost() == null
+                        || !("https".equalsIgnoreCase(next.getScheme()) || "http".equalsIgnoreCase(next.getScheme())))
+                    throw new IOException("Unexpected update redirect");
+                String target = next.toString();
+                if (!target.startsWith(BASE)) {
+                    if (!"https".equalsIgnoreCase(next.getScheme())
+                            || (next.getPort() != -1 && next.getPort() != 443))
+                        throw new IOException("Unexpected update redirect");
+                }
+                current = target;
+            } finally {
+                if (!handedOff) connection.disconnect();
+            }
+        }
+        throw new IOException("Too many update redirects");
     }
     private static HttpURLConnection followGithubRelease(String url) throws IOException {
         for (int hop = 0; hop < 4; hop++) {

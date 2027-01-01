@@ -156,6 +156,16 @@ public class ExtensionCatalogTest {
         assertFalse(ExtensionCatalog.allowedImage(SHOT, ""));
     }
 
+    @Test public void selfHostedHttpServerMayServeItsOwnImagesAndApks() {
+        String local = "http://192.168.1.10:18765/tv/";
+        assertTrue(ExtensionCatalog.allowedImage(local + "extensions/a.jpg", local));
+        assertTrue(ExtensionCatalog.allowedApk(local + "releases/demo.apk", local, null));
+        assertFalse(ExtensionCatalog.allowedImage("http://other.lan:18765/tv/extensions/a.jpg", local));
+        assertFalse(ExtensionCatalog.allowedApk("http://other.lan:18765/tv/releases/demo.apk", local, null));
+        assertFalse(ExtensionCatalog.allowedImage("http://192.168.1.10:18765/tv/extensions/a.jpg", BASE));
+        assertFalse(ExtensionCatalog.allowedApk("http://192.168.1.10:18765/tv/releases/demo.apk", BASE, null));
+    }
+
     private static final String SHA = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     private static final String CERT = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 

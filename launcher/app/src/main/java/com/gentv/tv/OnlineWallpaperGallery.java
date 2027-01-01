@@ -42,7 +42,7 @@ final class OnlineWallpaperGallery {
     static boolean allowed(String value, String base) {
         try {
             URI uri = new URI(value), root = new URI(base);
-            if (base.isEmpty() || value.length() > 2048 || !"https".equals(uri.getScheme())
+            if (base.isEmpty() || value.length() > 2048 || !TvCloud.schemeAllowed(base, value)
                     || uri.getUserInfo() != null || uri.getFragment() != null
                     || !root.getHost().equalsIgnoreCase(uri.getHost()) || root.getPort() != uri.getPort()) return false;
             String prefix = root.getPath() + "wallpapers/", path = uri.getPath();

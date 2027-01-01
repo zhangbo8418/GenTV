@@ -13,6 +13,7 @@
         android:roundIcon="@mipmap/ic_gentv"
         android:label="GenTV Remote"
         android:supportsRtl="true"
+        android:usesCleartextTraffic="true"
         android:theme="@style/Theme.GenTV">
         <activity
             android:name=".MainActivity"

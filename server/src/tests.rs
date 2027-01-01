@@ -262,4 +262,13 @@ mod unit {
         let mut so = out.by_name("lib/arm64-v8a/libgentv.so").unwrap();
         assert_eq!(so.compression(), zip::CompressionMethod::Stored);
     }
+
+    #[test]
+    fn tv_root_reports_a_health_probe() {
+        let body = crate::http::health_value("http://192.168.1.10:18765/tv/");
+        assert_eq!(body["service"], "gentv-server");
+        assert_eq!(body["status"], "ok");
+        assert_eq!(body["api_base"], "http://192.168.1.10:18765/tv/");
+        assert!(body["version"].as_str().map(|v| !v.is_empty()).unwrap_or(false));
+    }
 }

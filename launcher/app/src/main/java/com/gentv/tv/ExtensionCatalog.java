@@ -337,17 +337,19 @@ final class ExtensionCatalog {
     static boolean allowedApk(String value, String base, Repository repository) {
         try {
             URI uri = new URI(value);
-            if (value.length() > 1024 || !"https".equals(uri.getScheme()) || uri.getUserInfo() != null
+            if (value.length() > 1024 || uri.getUserInfo() != null
                     || uri.getRawQuery() != null || uri.getFragment() != null || uri.getPath() == null) return false;
             String path = uri.getPath();
             if (repository != null && "github.com".equalsIgnoreCase(uri.getHost()) && uri.getPort() == -1) {
+                if (!"https".equals(uri.getScheme())) return false;
                 String prefix = "/" + repository.fullName + "/releases/download/";
                 if (!path.startsWith(prefix)) return false;
                 String rest = path.substring(prefix.length());
                 return rest.matches("[A-Za-z0-9._+-]{1,64}/[A-Za-z0-9._+-]{1,120}\\.apk") && !rest.contains("..");
             }
             URI root = new URI(base);
-            if (base.isEmpty() || !root.getHost().equalsIgnoreCase(uri.getHost()) || root.getPort() != uri.getPort()) {
+            if (base.isEmpty() || !TvCloud.schemeAllowed(base, value)
+                    || !root.getHost().equalsIgnoreCase(uri.getHost()) || root.getPort() != uri.getPort()) {
                 return false;
             }
             String prefix = root.getPath() + "releases/";
@@ -373,7 +375,7 @@ final class ExtensionCatalog {
     static boolean allowedImage(String value, String base) {
         try {
             URI uri = new URI(value), root = new URI(base);
-            if (base.isEmpty() || value.length() > 1024 || !"https".equals(uri.getScheme())
+            if (base.isEmpty() || value.length() > 1024 || !TvCloud.schemeAllowed(base, value)
                     || uri.getUserInfo() != null || uri.getFragment() != null
                     || !root.getHost().equalsIgnoreCase(uri.getHost()) || root.getPort() != uri.getPort()) return false;
             String query = uri.getRawQuery();

@@ -79,6 +79,12 @@ fn handle(
     cfg.base = settings.public_base_url();
 
     let (payload, kind, cache, vary): (Vec<u8>, &'static str, &'static str, bool) = match path {
+        // Reachability probe for self-hosted deployments: opening
+        // http://<nas>:18765/tv/ in a browser (or `curl`) answers 200 JSON instead
+        // of a bare 404, and clients can check the server before syncing.
+        "/tv" | "/tv/" | "/tv/health" | "/tv/ping" => {
+            (json_bytes(&health_value(&cfg.base)), "application/json; charset=utf-8", "no-store", false)
+        }
         "/tv/update" => {
             let platform = query_pairs(query).get("platform").cloned().unwrap_or_else(|| "mobile".into());
             match crate::update::load(&cfg, &platform, agent) {
@@ -161,6 +167,16 @@ fn handle(
         *out.body_mut() = Body::from(payload);
     }
     out
+}
+
+/// Body of the `/tv/` reachability probe (also `/tv/health`, `/tv/ping`).
+pub(crate) fn health_value(base: &str) -> Value {
+    json!({
+        "service": "gentv-server",
+        "status": "ok",
+        "version": env!("CARGO_PKG_VERSION"),
+        "api_base": base,
+    })
 }
 
 fn redirect(location: String) -> Response<Body> {

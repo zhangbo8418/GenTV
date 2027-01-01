@@ -17,4 +17,10 @@ public class OnlineWallpaperGalleryTest {
                 "file:///data/private.jpg"}) assertFalse(value, OnlineWallpaperGallery.allowed(value, BASE));
         assertFalse(OnlineWallpaperGallery.allowed(BASE + "wallpapers/a.jpg", ""));
     }
+    @Test public void acceptsPlainHttpOnlyOnASelfHostedServer() {
+        String local = "http://192.168.1.10:18765/tv/";
+        assertTrue(OnlineWallpaperGallery.allowed(local + "wallpapers/sky.jpg", local));
+        assertFalse(OnlineWallpaperGallery.allowed("http://other.lan:18765/tv/wallpapers/sky.jpg", local));
+        assertFalse(OnlineWallpaperGallery.allowed("http://192.168.1.10:18765/tv/wallpapers/sky.jpg", BASE));
+    }
 }

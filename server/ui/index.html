@@ -93,7 +93,7 @@
                             <label for="public_base_url">对外 API 地址（可选）</label>
                             <div>
                                 <input id="public_base_url" placeholder="留空自动由协议 + 地址 + 端口生成">
-                                <div class="hint">经反向代理访问时填写完整地址，例如 https://gentv.example.com/tv/</div>
+                                <div class="hint">经反向代理访问时填写完整地址，例如 https://gentv.example.com/tv/。内网直连时可在浏览器打开 <code>http://服务器地址:端口/tv/</code> 验证，返回 <code>{"status":"ok"}</code> 说明服务正常且该地址可被设备访问。</div>
                             </div>
                         </div>
                         <div class="field">
@@ -157,7 +157,7 @@
                             <label for="apk_bake_url">写入 APK 的地址</label>
                             <div>
                                 <input id="apk_bake_url" placeholder="留空则使用对外 API 地址">
-                                <div class="hint">例如 <code>http://192.168.1.10:18765/tv/</code>。</div>
+                                <div class="hint">例如 <code>http://192.168.1.10:18765/tv/</code>。必须是电视/手机能访问到的局域网地址（不要填 127.0.0.1）；内网 http 地址可直接使用，套件内置客户端只对该地址放行明文连接。可在设备浏览器打开该地址，返回 <code>{"status":"ok"}</code> 即连通。</div>
                             </div>
                         </div>
                         <div class="field">

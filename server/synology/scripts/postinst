@@ -30,7 +30,12 @@ case "${PORT}" in ''|*[!0-9]*) PORT=18765 ;; esac
 PROTOCOL="${wizard_protocol:-http}"
 HOST="${wizard_host:-}"
 if [ -z "${HOST}" ]; then
-  HOST="$(hostname -i 2>/dev/null | awk '{print $1}' || true)"
+  # LAN address of the default route first (Docker/VM bridges and loopback are
+  # skipped); fall back to the first non-loopback address of `hostname -i`.
+  HOST="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1 || true)"
+  if [ -z "${HOST}" ]; then
+    HOST="$(hostname -i 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+(\.[0-9]+){3}$' | grep -v '^127\.' | head -n 1 || true)"
+  fi
   HOST="${HOST:-127.0.0.1}"
 fi
 PUBLIC_URL="${wizard_public_base_url:-${PROTOCOL}://${HOST}:${PORT}/tv/}"

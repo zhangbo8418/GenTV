@@ -336,7 +336,9 @@ final class RemoteWallpaper {
     private static URI checked(String value,boolean localTest) throws Exception {
         URI uri=new URI(value);
         if(value.length()>2048 || uri.getHost()==null || uri.getUserInfo()!=null || uri.getFragment()!=null
-                || !("https".equals(uri.getScheme()) || localTest && "http".equals(uri.getScheme()) && "127.0.0.1".equals(uri.getHost())))
+                || !("https".equals(uri.getScheme())
+                || localTest && "http".equals(uri.getScheme()) && "127.0.0.1".equals(uri.getHost())
+                || TvCloud.selfHostedHttp(value)))
             throw new IllegalArgumentException("HTTPS wallpaper required");
         return uri;
     }

@@ -3,6 +3,10 @@
      Official certificate: https://www.apple.com/appleca/AppleIncRootCertificate.cer
      SHA-256 B0B1730ECBC7FF4505142C49F1295E6EDA6BCAED7E2C68C5BE91B5A11001F024 -->
 <network-security-config>
+    <!-- Self-hosted GenTVServer deployments are plain HTTP on a LAN
+         (e.g. http://192.168.1.10:18765/tv/). Application code still limits
+         cleartext URLs to the pinned server origin (see TvCloud.selfHostedHttp). -->
+    <base-config cleartextTrafficPermitted="true" />
     <domain-config cleartextTrafficPermitted="false">
         <domain includeSubdomains="false">sylvan.apple.com</domain>
         <trust-anchors>
