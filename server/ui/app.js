@@ -150,6 +150,7 @@
         function upd(x) {
             $('sync-bar').style.width = (x.percent || 0) + '%';
             $('sync-msg').textContent = (x.phase || 'idle') + ' · ' + (x.message || '');
+            $('sync-log').textContent = (x.logs || []).join('\n');
             if (x.running) return;
             $('sync-btn').disabled = false;
             if (x.phase === 'done') notify(x.message || '资源同步完成');

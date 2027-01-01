@@ -92,6 +92,12 @@ do_start() {
   export GENTV_HOST="${GENTV_HOST:-0.0.0.0}"
   export HOME="${PACKAGE_VAR}"
   export LANG=en_US.UTF-8
+  # Optional outbound proxy (set e.g. HTTPS_PROXY=http://host:port in GenTVServer.env)
+  # for NAS networks that cannot reach api.gentv.app directly.
+  for proxy_var in HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy; do
+    eval "proxy_val=\${${proxy_var}:-}"
+    if [ -n "${proxy_val:-}" ]; then export "${proxy_var}=${proxy_val}"; fi
+  done
   export TMPDIR="${PACKAGE_TMP}"
   if [ -x "${TARGET}/jre/bin/java" ]; then
     export JAVA_HOME="${TARGET}/jre"
