@@ -3,6 +3,8 @@
 set -eu
 
 PACKAGE="GenTVServer"
+PKG_USER="GENTVSRV"
+PKG_GROUP="GENTVSRV"
 PACKAGE_DIR="/var/packages/${PACKAGE}"
 TARGET="${PACKAGE_DIR}/target"
 PACKAGE_VAR="${PACKAGE_DIR}/var"
@@ -51,18 +53,26 @@ do_start() {
   fi
   PORT="$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "${SETTINGS}" 2>/dev/null | head -n 1 || true)"
   PORT="${PORT:-${GENTV_PORT:-18765}}"
+  # Shared resource root: the declared DSM shared folder "GenTV", exposed at
+  # /var/packages/GenTVServer/shares/GenTV (symlink to the real volume).
+  SHARE_DIR="${PACKAGE_DIR}/shares/GenTV"
   DATA_DIR="$(json_field data_dir)"
-  DATA_DIR="${DATA_DIR:-${GENTV_DATA_DIR:-/volume1/GenTV}}"
-  SHARE_LINK="${PACKAGE_DIR}/shares/GenTV"
-  if [ "${DATA_DIR}" = "/volume1/GenTV" ] && [ -e "${SHARE_LINK}" ]; then
-    RESOLVED="$(readlink -f "${SHARE_LINK}" 2>/dev/null || true)"
-    [ -n "${RESOLVED}" ] && DATA_DIR="${RESOLVED}"
+  case "${DATA_DIR}" in ''|/volume1/GenTV) DATA_DIR="${SHARE_DIR}" ;; esac
+  if [ "${DATA_DIR}" = "${SHARE_DIR}" ] && [ ! -e "${SHARE_DIR}" ]; then
+    # The DSM share worker has not registered the shared folder yet.
+    DATA_DIR="${PACKAGE_VAR}/shared"
   fi
   if ! mkdir -p "${DATA_DIR}/wallpapers" "${DATA_DIR}/extensions" "${DATA_DIR}/releases" \
       "${DATA_DIR}/app-icons" "${DATA_DIR}/state" 2>/dev/null; then
     DATA_DIR="${PACKAGE_VAR}/shared"
     mkdir -p "${DATA_DIR}/wallpapers" "${DATA_DIR}/extensions" "${DATA_DIR}/releases" \
       "${DATA_DIR}/app-icons" "${DATA_DIR}/state"
+  fi
+  # The controller may run as root: hand the resource directories to the package
+  # user so the service can persist synced resources and state.
+  if id "${PKG_USER}" >/dev/null 2>&1; then
+    chown -R "${PKG_USER}:${PKG_GROUP}" "${DATA_DIR}/wallpapers" "${DATA_DIR}/extensions" \
+      "${DATA_DIR}/releases" "${DATA_DIR}/app-icons" "${DATA_DIR}/state" 2>/dev/null || true
   fi
 
   # The DSM CGI proxy (webman user) reads the backend port from a world-readable file.

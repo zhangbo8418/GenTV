@@ -1168,7 +1168,7 @@
                 var external = mode === '302';
 
                 $('download-mode-tag').textContent = external
-                    ? '外部 302 · ' + (apk.download_base || '')
+                    ? '外部 302（下载页 / 更新包同源）· ' + (apk.download_base || '')
                     : '本地分发 · 由本服务器提供';
 
                 ['tv', 'phone'].forEach(function (kind) {

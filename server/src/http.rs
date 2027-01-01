@@ -116,6 +116,9 @@ fn handle(
         }
         _ if path.starts_with("/tv/releases/") => {
             let name = &path["/tv/releases/".len()..];
+            // Update packages follow the same APK download address as the public
+            // download page: external base (302) first, then the resource 302, then local.
+            if let Some(target) = settings.apk_download_redirect(name) { return redirect(target); }
             if let Some(target) = settings.external_redirect("releases", name) { return redirect(target); }
             let limit = crate::extensions::MAX_APK_BYTES;
             let file = cfg.releases_dir().join(name);

@@ -36,19 +36,16 @@ fi
 PUBLIC_URL="${wizard_public_base_url:-${PROTOCOL}://${HOST}:${PORT}/tv/}"
 OFFICIAL_API="${wizard_official_api:-https://api.gentv.app/tv}"
 EXTERNAL_URL="${wizard_external_resource_url:-}"
-DATA_DIR="${wizard_data_dir:-/volume1/GenTV}"
 # DSM creates the declared shared folder "GenTV" (conf/resource data-share) and
-# exposes it through /var/packages/GenTVServer/shares/GenTV, possibly on another
-# volume. Resolve that symlink when the default path was chosen.
-SHARE_LINK="${PACKAGE_DIR}/shares/GenTV"
-if [ "${DATA_DIR}" = "/volume1/GenTV" ] && [ -e "${SHARE_LINK}" ]; then
-  RESOLVED="$(readlink -f "${SHARE_LINK}" 2>/dev/null || true)"
-  [ -n "${RESOLVED}" ] && DATA_DIR="${RESOLVED}"
-fi
-# For a custom path outside the declared share, create it here; the default
-# shared folder is created by DSM's data-share worker (creating it manually
-# would race with share registration).
-if [ "${DATA_DIR}" != "/volume1/GenTV" ]; then
+# exposes it at /var/packages/GenTVServer/shares/GenTV, whatever volume it lives
+# on. That stable path is the shared resource root; its sub-directories are
+# created on service start (start-stop-status) once DSM has registered the share.
+SHARE_DIR="${PACKAGE_DIR}/shares/GenTV"
+DATA_DIR="${wizard_data_dir:-}"
+case "${DATA_DIR}" in
+  ''|/volume1/GenTV) DATA_DIR="${SHARE_DIR}" ;;
+esac
+if [ "${DATA_DIR}" != "${SHARE_DIR}" ]; then
   if ! mkdir -p "${DATA_DIR}/wallpapers" "${DATA_DIR}/extensions" "${DATA_DIR}/releases" \
       "${DATA_DIR}/app-icons" "${DATA_DIR}/state" 2>/dev/null; then
     DATA_DIR="${PACKAGE_VAR}/shared"
@@ -97,7 +94,7 @@ chmod 644 "${PACKAGE_ETC}/GenTVServer.env"
 # package user so the service and the admin UI can persist settings/resources.
 if id "${PKG_USER}" >/dev/null 2>&1; then
   chown -R "${PKG_USER}:${PKG_GROUP}" "${PACKAGE_VAR}" "${PACKAGE_TMP}" "${PACKAGE_ETC}" 2>/dev/null || true
-  if [ "${DATA_DIR}" != "/volume1/GenTV" ] && [ "${DATA_DIR}" != "$(readlink -f "${SHARE_LINK}" 2>/dev/null || true)" ]; then
+  if [ "${DATA_DIR}" != "${SHARE_DIR}" ] && [ "${DATA_DIR}" != "$(readlink -f "${SHARE_DIR}" 2>/dev/null || true)" ]; then
     chown -R "${PKG_USER}:${PKG_GROUP}" "${DATA_DIR}" 2>/dev/null || true
   fi
 fi

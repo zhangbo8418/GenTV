@@ -198,11 +198,19 @@ mod unit {
 
         // APK download address: local by default, 302 when an external base is configured.
         assert!(s.apk_download_base().is_none());
+        assert!(s.apk_download_redirect("gentv-tv.apk").is_none());
         s.apk_download_base_url = "http://192.168.1.20:5246/d/GenTV/apk/".into();
         assert_eq!(s.apk_download_base().unwrap(), "http://192.168.1.20:5246/d/GenTV/apk");
+        // Public page APKs and client update packages share the same 302 source.
+        assert_eq!(s.apk_download_redirect("gentv-tv.apk").unwrap(),
+            "http://192.168.1.20:5246/d/GenTV/apk/gentv-tv.apk");
+        assert_eq!(s.apk_download_redirect("gentv-tv-3.7.40.apk").unwrap(),
+            "http://192.168.1.20:5246/d/GenTV/apk/gentv-tv-3.7.40.apk");
+        assert!(s.apk_download_redirect("../escape.apk").is_none());
         assert!(crate::settings::validate(&s).is_ok());
         s.apk_download_base_url = "ftp://nope".into();
         assert!(s.apk_download_base().is_none());
+        assert!(s.apk_download_redirect("gentv-tv.apk").is_none());
         assert!(crate::settings::validate(&s).is_err());
     }
 

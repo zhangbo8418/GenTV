@@ -82,8 +82,7 @@ fn local_apk_file(st: &AppState, settings: &Settings, paths: &Paths, kind: ApkKi
 fn apk_download(st: &AppState, kind: ApkKind, method: &Method) -> Response<Body> {
     let settings = st.settings.read().map(|s| s.clone()).unwrap_or_default();
     // External 302 mode (same idea as the resource address): redirect to the configured host.
-    if let Some(base) = settings.apk_download_base() {
-        let location = format!("{base}/{}", kind.download_name());
+    if let Some(location) = settings.apk_download_redirect(kind.download_name()) {
         let mut out = empty(StatusCode::FOUND);
         out.headers_mut().insert(header::LOCATION,
             HeaderValue::from_str(&location).unwrap_or(HeaderValue::from_static("")));

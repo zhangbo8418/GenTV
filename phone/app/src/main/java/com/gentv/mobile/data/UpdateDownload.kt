@@ -10,6 +10,7 @@ import java.security.MessageDigest
 /** Bounded streaming download. Never publishes a partial or unverified APK. */
 object UpdateDownload {
     const val MAX_BYTES = 200L * 1024 * 1024
+    const val MAX_REDIRECTS = 5
     /** The configured GenTV API base; empty in builds without one, which never download updates. Tests may replace it. */
     @Volatile var apiBase: String = FixedApi.base
 
@@ -52,18 +53,41 @@ object UpdateDownload {
         } catch (e: Exception) { file.delete(); throw e }
     }
 
+    /** A redirect hop from the trusted API may only lead to a plain http(s) URL. */
+    fun redirectAllowed(url: String): Boolean = runCatching {
+        val uri = URI(url)
+        (uri.scheme == "http" || uri.scheme == "https") && !uri.host.isNullOrEmpty() && uri.userInfo == null
+    }.getOrDefault(false)
+
     fun download(info: UpdateInfo, file: File, progress: (Long) -> Unit, active: () -> Unit) {
         require(info.installable)
-        val connection = URL(info.url).openConnection() as HttpURLConnection
-        try {
-            connection.instanceFollowRedirects = false
-            connection.connectTimeout = 10_000
-            connection.readTimeout = 15_000
-            connection.setRequestProperty("Accept-Encoding", "identity")
-            require(connection.responseCode == 200) { "Download failed" }
-            val length = connection.contentLengthLong
-            require(length == -1L || length == info.sizeBytes) { "Unexpected response length" }
-            connection.inputStream.use { copy(it, file, info, progress, active) }
-        } finally { connection.disconnect() }
+        var url = info.url
+        var hop = 0
+        while (true) {
+            val connection = URL(url).openConnection() as HttpURLConnection
+            try {
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = 10_000
+                connection.readTimeout = 15_000
+                connection.setRequestProperty("Accept-Encoding", "identity")
+                val code = connection.responseCode
+                if (code == 200) {
+                    val length = connection.contentLengthLong
+                    require(length == -1L || length == info.sizeBytes) { "Unexpected response length" }
+                    connection.inputStream.use { copy(it, file, info, progress, active) }
+                    return
+                }
+                // Self-hosted servers may redirect releases to an external APK source
+                // (same 302 address as the public download page), so follow redirects.
+                val redirect = code == 301 || code == 302 || code == 303 || code == 307 || code == 308
+                val location = if (redirect) connection.getHeaderField("Location") else null
+                require(redirect && location != null) { "Download failed" }
+                val next = URL(URL(url), location).toString()
+                require(redirectAllowed(next)) { "Unexpected redirect" }
+                require(hop < MAX_REDIRECTS) { "Too many redirects" }
+                hop++
+                url = next
+            } finally { connection.disconnect() }
+        }
     }
 }

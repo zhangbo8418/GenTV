@@ -12,9 +12,9 @@
     "defaultValue": ""
   }, {
     "type": "text",
-    "desc": "Shared resource folder (e.g. /volume1/GenTV)",
+    "desc": "Shared resource folder (DSM shared folder GenTV, default /var/packages/GenTVServer/shares/GenTV)",
     "key": "wizard_data_dir",
-    "defaultValue": "/volume1/GenTV"
+    "defaultValue": "/var/packages/GenTVServer/shares/GenTV"
   }, {
     "type": "text",
     "desc": "Official API used by the sync button",

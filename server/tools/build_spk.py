@@ -11,8 +11,9 @@ Binaries, CGI and the bundled JRE are built with the Synology DSM 7.2 Toolkit
 (see server/tools/syno/build.sh), so the package targets DSM 7.2+.
 
 The SPK never bundles official media resources; they live in the DSM shared
-folder "GenTV" (/volume1/GenTV) and are fetched by the admin console sync
-button or placed manually.
+folder "GenTV" (/var/packages/GenTVServer/shares/GenTV, declared via
+conf/resource data-share) and are fetched by the admin console sync button or
+placed manually.
 
 Layout follows tvbox-repo / KOTV DSM 7 packages:
   outer SPK: INFO, package.tgz (gzip), scripts/, conf/, WIZARD_UIFILES/, icons

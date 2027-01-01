@@ -99,8 +99,8 @@
                         <div class="field">
                             <label for="data_dir">共享资源目录</label>
                             <div>
-                                <input id="data_dir" placeholder="/volume1/GenTV">
-                                <div class="hint">目录结构：<code>wallpapers/</code>、<code>extensions/</code>、<code>releases/</code>、<code>app-icons/</code>、<code>state/</code>。改动后需重启套件生效，也可以直接手动把资源放进去。</div>
+                                <input id="data_dir" placeholder="/var/packages/GenTVServer/shares/GenTV">
+                                <div class="hint">群晖套件默认使用共享文件夹 GenTV：<code>/var/packages/GenTVServer/shares/GenTV</code>（DSM 会在文件管理器中显示为共享文件夹 GenTV）。目录结构：<code>wallpapers/</code>、<code>extensions/</code>、<code>releases/</code>、<code>app-icons/</code>、<code>state/</code>。改动后需重启套件生效，也可以直接手动把资源放进去。</div>
                             </div>
                         </div>
                         <div class="actions">
@@ -163,7 +163,7 @@
                             <label for="apk_download_base_url">APK 下载地址（外部 302，可选）</label>
                             <div>
                                 <input id="apk_download_base_url" placeholder="留空 = 由本服务器提供烤包后的 APK">
-                                <div class="hint">与「外部资源地址」同样的本地 / 302 思路：留空时下载页的 APK 由本服务器直接下发；填写后 <code>/download/gentv-tv.apk</code> 与 <code>/download/gentv-phone.apk</code> 会 302 到 <code>{该地址}/gentv-tv.apk</code> 与 <code>{该地址}/gentv-phone.apk</code>，可指向 Alist 或 CDN。</div>
+                                <div class="hint">与「外部资源地址」同样的本地 / 302 思路：留空时下载页的 APK 与客户端更新包都由本服务器直接下发；填写后 <code>/download/gentv-tv.apk</code>、<code>/download/gentv-phone.apk</code> 会 302 到 <code>{该地址}/gentv-tv.apk</code>、<code>{该地址}/gentv-phone.apk</code>，客户端更新包 <code>/tv/releases/&lt;文件名&gt;.apk</code> 也会 302 到 <code>{该地址}/&lt;文件名&gt;.apk</code>（与下载页同源），可指向 Alist 或 CDN。</div>
                             </div>
                         </div>
                         <div class="field">

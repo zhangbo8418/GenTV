@@ -12,14 +12,16 @@ pub struct Settings {
     pub port: u16,
     pub host: String,
     pub public_base_url: String,
-    /// Shared folder used for media, extensions and mutable state (e.g. /volume1/GenTV).
+    /// Shared folder used for media, extensions and mutable state. On Synology this is
+    /// the declared DSM shared folder, exposed at /var/packages/GenTVServer/shares/GenTV.
     pub data_dir: String,
     /// Upstream official API used by the "Sync official resources" button.
     pub official_api: String,
     /// Empty = serve from the shared folder; set = 302 redirect to this resource root (Alist / tvbox-repo style).
     pub external_resource_url: String,
-    /// Empty = serve the baked APKs from this server; set = 302 redirect downloads to
-    /// `{apk_download_base_url}/gentv-tv.apk` and `{apk_download_base_url}/gentv-phone.apk`.
+    /// Empty = serve the baked APKs (and update packages) from this server; set = 302 redirect
+    /// downloads to `{apk_download_base_url}/gentv-tv.apk`, `.../gentv-phone.apk` and
+    /// `.../<release>.apk` for client update packages.
     pub apk_download_base_url: String,
     /// API base written into the generated APK; defaults to public_base_url.
     pub apk_bake_url: String,
@@ -143,6 +145,14 @@ impl Settings {
         let root = self.apk_download_base_url.trim().trim_end_matches('/');
         if root.is_empty() || !(root.starts_with("http://") || root.starts_with("https://")) { return None; }
         Some(root.to_string())
+    }
+
+    /// 302 target for a client update package (`/tv/releases/<name>`) when the APK
+    /// download address is external — the same source the public download page uses.
+    pub fn apk_download_redirect(&self, name: &str) -> Option<String> {
+        let base = self.apk_download_base()?;
+        if !crate::util::path_safe_name(name) { return None; }
+        Some(format!("{base}/{name}"))
     }
 }
 

@@ -5,7 +5,8 @@ use std::path::PathBuf;
 #[derive(Clone, Debug)]
 pub struct Config {
     pub media: PathBuf,
-    /// Shared resource root (e.g. /volume1/GenTV) when running as a Synology package.
+    /// Shared resource root when running as a Synology package
+    /// (/var/packages/GenTVServer/shares/GenTV, the declared DSM shared folder).
     pub shared_root: Option<PathBuf>,
     pub base: String,
     pub state: PathBuf,

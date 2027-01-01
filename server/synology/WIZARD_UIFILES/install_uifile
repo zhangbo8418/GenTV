@@ -23,9 +23,9 @@
     "defaultValue": ""
   }, {
     "type": "text",
-    "desc": "共享资源目录（存放壁纸、Gen 扩展、图标与状态；例如 /volume1/GenTV）",
+    "desc": "共享资源目录（群晖共享文件夹 GenTV，默认 /var/packages/GenTVServer/shares/GenTV，存放壁纸、Gen 扩展、图标与状态）",
     "key": "wizard_data_dir",
-    "defaultValue": "/volume1/GenTV"
+    "defaultValue": "/var/packages/GenTVServer/shares/GenTV"
   }, {
     "type": "text",
     "desc": "官方 API 地址（用于管理台一键同步官方资源）",
