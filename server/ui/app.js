@@ -7,9 +7,13 @@
     var PROXY = BASE + 'proxy.cgi';
 
     var cfg = {};
-    var bakeTimer = null;
-    var syncTimer = null;
+    var progressTimer = null;
+    var progressBusy = false;
     var toastTimer = null;
+    // DSM CGI authenticates every request (popen authenticate.cgi), so progress
+    // polling must be gentle: one combined request, slow interval, and paused
+    // whenever the page is hidden or closed. Jobs always run in the server backend.
+    var POLL_INTERVAL = 5000;
 
     function $(id) { return document.getElementById(id); }
 
@@ -56,7 +60,7 @@
         cfg = s || {};
         ['protocol', 'port', 'host', 'public_base_url', 'public_base_url_2', 'data_dir',
             'official_api', 'official_api_2', 'proxy_url', 'external_resource_url',
-            'apk_download_base_url', 'apk_bake_url'].forEach(function (k) {
+            'external_resource_sticky_sec', 'apk_download_base_url', 'apk_bake_url'].forEach(function (k) {
                 var el = $(k);
                 if (el) el.value = cfg[k] == null ? '' : cfg[k];
             });
@@ -103,8 +107,9 @@
                 }
             }
             renderStatus(d.status);
-            pollBake(apk.bake);
-            pollSync(d.sync);
+            updateBake(apk.bake, false);
+            updateSync(d.sync, false);
+            scheduleProgress(d.sync.running || apk.bake.running);
         }).catch(function (e) {
             setConn(false, '连接失败');
             notify(e.message || '加载失败', false);
@@ -123,6 +128,7 @@
             official_api_2: $('official_api_2').value.trim(),
             proxy_url: $('proxy_url').value.trim(),
             external_resource_url: $('external_resource_url').value.trim(),
+            external_resource_sticky_sec: Number($('external_resource_sticky_sec').value) || 0,
             apk_download_base_url: $('apk_download_base_url').value.trim(),
             apk_bake_url: $('apk_bake_url').value.trim()
         };
@@ -136,7 +142,8 @@
             notify('配置已保存' +
                 (d.restart_required ? '；端口或共享目录已变更，请重启套件' : '') +
                 (d.bake && d.bake.running ? '，正在后台更新 APK' : ''));
-            pollBake(d.bake);
+            updateBake(d.bake, false);
+            scheduleProgress(d.bake && d.bake.running);
         }).catch(function (e) { notify(e.message || '保存失败', false); });
     }
 
@@ -151,8 +158,9 @@
             })
         }).then(function (r) { return r.json(); }).then(function (d) {
             if (!d.ok) { $('sync-btn').disabled = false; notify(d.error || '同步启动失败', false); return; }
-            notify('已开始同步官方资源');
-            pollSync(d.sync);
+            notify('已开始同步官方资源（后台执行，可关闭本页面）');
+            updateSync(d.sync, false);
+            scheduleProgress(true);
         }).catch(function (e) { $('sync-btn').disabled = false; notify(e.message || '同步启动失败', false); });
     }
 
@@ -163,27 +171,72 @@
             }).catch(function (e) { notify(e.message || '停止失败', false); });
     }
 
-    function pollSync(s) {
-        if (syncTimer) { clearInterval(syncTimer); syncTimer = null; }
-        if (!s) return;
-        function upd(x) {
-            $('sync-bar').style.width = (x.percent || 0) + '%';
-            $('sync-msg').textContent = (x.phase || 'idle') + ' · ' + (x.message || '');
-            $('sync-log').textContent = (x.logs || []).join('\n');
-            $('sync-btn').disabled = !!x.running;
-            $('sync-stop-btn').disabled = !x.running;
-            if (x.running) return;
-            if (x.phase === 'done') notify(x.message || '资源同步完成');
+    function updateSync(x, notifyFinish) {
+        if (!x) return;
+        var wasRunning = $('sync-btn').disabled;
+        $('sync-bar').style.width = (x.percent || 0) + '%';
+        $('sync-msg').textContent = (x.phase || 'idle') + ' · ' + (x.message || '');
+        $('sync-log').textContent = (x.logs || []).join('\n');
+        $('sync-btn').disabled = !!x.running;
+        $('sync-stop-btn').disabled = !x.running;
+        if (x.running) return;
+        if (notifyFinish && wasRunning) {
+            if (x.phase === 'done') notify(x.message || '资源同步完成', true);
             else if (x.phase === 'error') notify(x.message || '同步失败', false);
         }
-        upd(s);
-        if (s.running) {
-            syncTimer = setInterval(function () {
-                api('/api/admin/sync/status').then(function (r) { return r.json(); })
-                    .then(function (d) { upd(d.sync); }).catch(function () { });
-            }, 1500);
-        }
     }
+
+    function stopProgress() {
+        if (progressTimer) { clearTimeout(progressTimer); progressTimer = null; }
+    }
+
+    function scheduleProgress(running) {
+        stopProgress();
+        if (!running || document.hidden) return;
+        progressTimer = setTimeout(pollProgress, POLL_INTERVAL);
+    }
+
+    function pollProgress() {
+        if (progressBusy || document.hidden) return;
+        progressBusy = true;
+        // One CGI request for both sync and bake progress; no directory scans.
+        api('/api/admin/progress').then(function (r) { return r.json(); }).then(function (d) {
+            if (!d.ok) return;
+            updateSync(d.sync, true);
+            updateBake(d.bake, true);
+            scheduleProgress((d.sync && d.sync.running) || (d.bake && d.bake.running));
+        }).catch(function () {
+            // A failed poll backs off rather than pounding DSM's CGI.
+            stopProgress();
+            progressTimer = setTimeout(pollProgress, POLL_INTERVAL * 2);
+        }).then(function () { progressBusy = false; });
+    }
+
+    function refreshApkButtons() {
+        api('/api/admin/apk/status').then(function (r) { return r.json(); }).then(function (d) {
+            if (!d.ok || !d.apks) return;
+            ['tv', 'phone'].forEach(function (k) {
+                var entry = d.apks[k];
+                var link = $('download-apk-' + k);
+                if (!link || !entry) return;
+                link.style.display = entry.ready ? 'inline-flex' : 'none';
+            });
+            var parts = [];
+            if (d.apks.tv && d.apks.tv.ready) parts.push('电视端 ' + (d.apks.tv.size / 1048576).toFixed(1) + ' MB');
+            if (d.apks.phone && d.apks.phone.ready) parts.push('手机端 ' + (d.apks.phone.size / 1048576).toFixed(1) + ' MB');
+            if (parts.length) {
+                var url = (d.apks.tv && d.apks.tv.baked_url) || (d.apks.phone && d.apks.phone.baked_url) || '';
+                $('bake-msg').textContent = '已生成 · ' + parts.join(' · ') + ' · 写入地址 ' + url.replace(/\n/g, ' | ');
+            }
+            updateBake(d.bake, false);
+        }).catch(function () { });
+    }
+
+    document.addEventListener('visibilitychange', function () {
+        if (document.hidden) stopProgress();
+        else scheduleProgress($('sync-btn').disabled || $('bake-btn').disabled);
+    });
+    window.addEventListener('pagehide', stopProgress);
 
     function generateSigning() {
         api('/api/admin/signing/generate', { method: 'POST' })
@@ -201,8 +254,9 @@
             body: JSON.stringify({ url: $('apk_bake_url').value.trim() })
         }).then(function (r) { return r.json(); }).then(function (d) {
             if (!d.ok) { notify(d.error || '启动失败', false); return; }
-            notify('已开始生成 APK' + (d.errors && d.errors.length ? '（' + d.errors.join('；') + '）' : ''));
-            pollBake(d.bake);
+            notify('已开始生成 APK（后台执行，可关闭本页面）' + (d.errors && d.errors.length ? '（' + d.errors.join('；') + '）' : ''));
+            updateBake(d.bake, false);
+            scheduleProgress(true);
         }).catch(function (e) { notify(e.message || '启动失败', false); });
     }
 
@@ -277,38 +331,22 @@
         if (btn) btn.disabled = running;
     }
 
-    function pollBake(b) {
-        if (bakeTimer) { clearInterval(bakeTimer); bakeTimer = null; }
-        if (!b) return;
-        var wasRunning = !!(b.running);
-        function upd(x) {
-            renderBake(x);
-            if (x.running) return;
-            if (bakeTimer) { clearInterval(bakeTimer); bakeTimer = null; }
+    function updateBake(x, notifyFinish) {
+        if (!x) return;
+        var wasRunning = $('bake-btn').disabled;
+        renderBake(x);
+        if (x.running) return;
+        if (notifyFinish && wasRunning) {
             if (x.phase === 'done') {
-                if (wasRunning) {
-                    var label = x.kind === 'phone' ? '手机端' : (x.kind === 'tv' ? '电视端' : '');
-                    notify(label + ' APK 生成完成');
-                }
-                load();
-                // A second APK (tv -> phone) may be queued right after this one finishes.
-                setTimeout(function () {
-                    api('/api/admin/apk/status').then(function (r) { return r.json(); })
-                        .then(function (d) {
-                            if (d.ok && d.bake && d.bake.running) pollBake(d.bake);
-                        }).catch(function () { });
-                }, 1500);
+                var label = x.kind === 'phone' ? '手机端' : (x.kind === 'tv' ? '电视端' : '');
+                notify(label + ' APK 生成完成', true);
             } else if (x.phase === 'error') {
                 notify(x.error || x.message || '生成失败', false);
             }
         }
-        upd(b);
-        if (b.running) {
-            bakeTimer = setInterval(function () {
-                api('/api/admin/apk/status').then(function (r) { return r.json(); })
-                    .then(function (d) { if (d.ok) upd(d.bake); }).catch(function () { });
-            }, 800);
-        }
+        // Refresh download buttons once after a bake finishes; do not reload the
+        // entire admin config (which scans the shared folder) on every poll.
+        if (notifyFinish && wasRunning) refreshApkButtons();
     }
 
     function renderStatus(s) {
@@ -322,8 +360,9 @@
             ['官方 API', s.official_api],
             ['备用官方 API', s.official_apis && s.official_apis.length > 1 ? s.official_apis.slice(1).join(' · ') : '（未设置）'],
             ['出站代理', s.proxy_url || '（未设置）'],
-            ['外部资源地址', s.external_resource_url || '（未设置，使用共享目录）'],
-            ['APK 下载地址', s.apk_download_base_url ? '外部 302 · ' + s.apk_download_base_url : '本地（服务器烤包）'],
+            ['外部资源地址', s.external_roots && s.external_roots.length > 1 ? s.external_roots.join(' · ') : (s.external_resource_url || '（未设置，使用共享目录）')],
+            ['302 粘性窗口', (s.external_resource_sticky_sec || 300) + ' 秒'],
+            ['APK 下载地址', s.apk_download_roots && s.apk_download_roots.length > 1 ? '外部 302 · ' + s.apk_download_roots.join(' · ') : (s.apk_download_base_url ? '外部 302 · ' + s.apk_download_base_url : '本地（服务器烤包）')],
             ['媒体文件', s.media_files],
             ['扩展文件', s.extension_files],
             ['用户下载页', s.public_page || ''],

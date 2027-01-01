@@ -20,7 +20,7 @@ const MAX_MEDIA: usize = 120 * 1024 * 1024;
 const MAX_APK: usize = 300 * 1024 * 1024;
 const MAX_IMAGE: usize = 8 * 1024 * 1024;
 /// Bounded parallelism avoids a single slow host stalling the whole sync.
-const DOWNLOAD_WORKERS: usize = 6;
+const DOWNLOAD_WORKERS: usize = 8;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct SyncStatus {
@@ -120,6 +120,8 @@ fn client(proxy: &str, timeout: Duration) -> Result<reqwest::Client, String> {
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(READ_TIMEOUT)
         .timeout(timeout)
+        .pool_max_idle_per_host(DOWNLOAD_WORKERS * 2)
+        .tcp_nodelay(true)
         .user_agent("GenTV-Sync/1.0");
     if !proxy.trim().is_empty() {
         builder = builder.proxy(reqwest::Proxy::all(proxy.trim()).map_err(|e| format!("代理地址无效：{e}"))?);

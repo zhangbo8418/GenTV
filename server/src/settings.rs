@@ -27,12 +27,16 @@ pub struct Settings {
     pub official_api_2: String,
     /// Optional HTTP(S) proxy for outbound sync requests (config file, not env vars).
     pub proxy_url: String,
-    /// Empty = serve from the shared folder; set = 302 redirect to this resource root (Alist / tvbox-repo style).
+    /// Empty = serve from the shared folder; set = 302 redirect to these resource roots
+    /// (Alist / tvbox-repo style). Multiple roots may be separated by newline, comma or semicolon.
     pub external_resource_url: String,
     /// Empty = serve the baked APKs (and update packages) from this server; set = 302 redirect
     /// downloads to `{apk_download_base_url}/gentv-tv.apk`, `.../gentv-phone.apk` and
-    /// `.../<release>.apk` for client update packages.
+    /// `.../<release>.apk` for client update packages. Multiple roots supported.
     pub apk_download_base_url: String,
+    /// Time window (seconds) during which identical external resource paths always get
+    /// the same 302 target; 0 = default 300s. Selection rotates between windows.
+    pub external_resource_sticky_sec: u64,
     /// API base written into the generated APK; overrides public_base_url as the primary candidate.
     pub apk_bake_url: String,
     pub signing_cert: String,
@@ -56,6 +60,7 @@ impl Default for Settings {
             proxy_url: String::new(),
             external_resource_url: String::new(),
             apk_download_base_url: String::new(),
+            external_resource_sticky_sec: 300,
             apk_bake_url: String::new(),
             signing_cert: String::new(),
             signing_key: String::new(),
@@ -159,14 +164,41 @@ impl Settings {
         out
     }
 
+    /// Configured external resource roots (newline / comma / semicolon separated).
+    pub fn external_roots(&self) -> Vec<String> { split_roots(&self.external_resource_url) }
+
+    /// Configured external APK download roots.
+    pub fn apk_download_roots(&self) -> Vec<String> { split_roots(&self.apk_download_base_url) }
+
+    /// Effective 302 stickiness window in seconds (default 300s, max 24h).
+    pub fn sticky_window_sec(&self) -> u64 {
+        if self.external_resource_sticky_sec == 0 { 300 } else { self.external_resource_sticky_sec.min(86400) }
+    }
+
+    /// Stable root selection for `key` within a time window. Identical requests
+    /// receive the same 302 target throughout the window; the selection rotates
+    /// deterministically when the window advances so multiple mirrors share load.
+    pub fn sticky_root<'a>(roots: &'a [String], key: &str, now_sec: i64, window_sec: u64) -> Option<&'a str> {
+        if roots.is_empty() { return None; }
+        let window = (now_sec.max(0) as u64) / window_sec.max(1);
+        let idx = (fnv1a(key).wrapping_add(window) as usize) % roots.len();
+        Some(roots[idx].as_str())
+    }
+
     /// When an external resource URL is configured, redirect resource requests there
     /// instead of serving from the shared folder (tvbox-repo / Alist 302 style).
     pub fn external_redirect(&self, subdir: &str, name: &str) -> Option<String> {
-        let root = self.external_resource_url.trim().trim_end_matches('/');
+        self.external_redirect_at(subdir, name, crate::util::now_sec())
+    }
+
+    /// Same as `external_redirect`, with an explicit clock for deterministic testing.
+    pub fn external_redirect_at(&self, subdir: &str, name: &str, now_sec: i64) -> Option<String> {
         let subdir = subdir.trim_matches('/');
         let allowed = ["wallpapers", "extensions", "releases", "app-icons"];
-        if root.is_empty() || !crate::util::path_safe_name(name) || !allowed.contains(&subdir)
-            || !(root.starts_with("http://") || root.starts_with("https://")) { return None; }
+        if !crate::util::path_safe_name(name) || !allowed.contains(&subdir) { return None; }
+        let roots = self.external_roots();
+        let root = Self::sticky_root(&roots, &format!("{subdir}/{name}"),
+            now_sec, self.sticky_window_sec())?;
         let mut out = root.to_string();
         if !subdir.is_empty() {
             out.push('/');
@@ -177,20 +209,46 @@ impl Settings {
         Some(out)
     }
 
-    /// External APK download root (302 mode), or `None` to serve the baked APKs locally.
+    /// Primary external APK download root (302 mode), or `None` to serve locally.
     pub fn apk_download_base(&self) -> Option<String> {
-        let root = self.apk_download_base_url.trim().trim_end_matches('/');
-        if root.is_empty() || !(root.starts_with("http://") || root.starts_with("https://")) { return None; }
-        Some(root.to_string())
+        self.apk_download_roots().into_iter().next()
     }
 
     /// 302 target for a client update package (`/tv/releases/<name>`) when the APK
     /// download address is external — the same source the public download page uses.
     pub fn apk_download_redirect(&self, name: &str) -> Option<String> {
-        let base = self.apk_download_base()?;
+        self.apk_download_redirect_at(name, crate::util::now_sec())
+    }
+
+    /// Same as `apk_download_redirect`, with an explicit clock for deterministic testing.
+    pub fn apk_download_redirect_at(&self, name: &str, now_sec: i64) -> Option<String> {
         if !crate::util::path_safe_name(name) { return None; }
+        let roots = self.apk_download_roots();
+        let base = Self::sticky_root(&roots, &format!("apk/{name}"),
+            now_sec, self.sticky_window_sec())?;
         Some(format!("{base}/{name}"))
     }
+}
+
+fn split_roots(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in raw.split(|c: char| c == '\n' || c == ',' || c == ';') {
+        let root = part.trim().trim_end_matches('/').to_string();
+        if !root.is_empty() && (root.starts_with("http://") || root.starts_with("https://"))
+            && !out.contains(&root) {
+            out.push(root);
+        }
+    }
+    out
+}
+
+fn fnv1a(value: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in value.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
 }
 
 fn normalize_base(raw: &str) -> String {
@@ -217,13 +275,25 @@ pub fn validate(s: &Settings) -> Result<(), String> {
         ("official_api", &s.official_api),
         ("official_api_2", &s.official_api_2),
         ("proxy_url", &s.proxy_url),
-        ("external_resource_url", &s.external_resource_url),
-        ("apk_download_base_url", &s.apk_download_base_url),
     ] {
         let value = value.trim();
         if !value.is_empty() && !(value.starts_with("http://") || value.starts_with("https://")) {
             return Err(format!("{key} 须以 http:// 或 https:// 开头"));
         }
+    }
+    for (key, raw) in [
+        ("external_resource_url", &s.external_resource_url),
+        ("apk_download_base_url", &s.apk_download_base_url),
+    ] {
+        for part in raw.split(|c: char| c == '\n' || c == ',' || c == ';') {
+            let root = part.trim();
+            if !root.is_empty() && !(root.starts_with("http://") || root.starts_with("https://")) {
+                return Err(format!("{key} 须以 http:// 或 https:// 开头"));
+            }
+        }
+    }
+    if s.external_resource_sticky_sec > 86400 {
+        return Err("302 粘性窗口不能超过 86400 秒".into());
     }
     Ok(())
 }

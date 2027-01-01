@@ -1,6 +1,6 @@
 use crate::settings::Settings;
 use crate::state::AppState;
-use crate::util::{decode_path, empty, json_bytes, response, with_etag};
+use crate::util::{decode_path, empty, json_bytes, now_sec, response, with_etag};
 use axum::body::Body;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode, Uri};
@@ -29,7 +29,7 @@ fn handle(
     st: &AppState, method: &Method, path: &str, query: &str, headers: &HeaderMap,
     body: &[u8], peer: &str, agent: &str,
 ) -> Response<Body> {
-    if let Some(resp) = crate::public::handle(st, method, path) {
+    if let Some(resp) = crate::public::handle(st, method, path, headers) {
         return resp;
     }
     if let Some(resp) = crate::admin::handle(st, method, path, query, headers, body, peer) {
@@ -77,6 +77,7 @@ fn handle(
     let settings = st.settings.read().map(|s| s.clone()).unwrap_or_default();
     let mut cfg = st.cfg.clone();
     cfg.base = settings.public_base_url();
+    let now = now_sec();
 
     let (payload, kind, cache, vary): (Vec<u8>, &'static str, &'static str, bool) = match path {
         // Reachability probe for self-hosted deployments: opening
@@ -112,46 +113,48 @@ fn handle(
             "application/json; charset=utf-8", "public, max-age=3600", false),
         _ if path.starts_with("/tv/extensions/") => {
             let name = &path["/tv/extensions/".len()..];
-            if let Some(target) = settings.external_redirect("extensions", name) { return redirect(target); }
-            let file = crate::extensions::image_file(name, &cfg.extensions_root(), &cfg.mirror_dir());
-            let data = file.and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
-            if data.is_empty() || data.len() as u64 > crate::extensions::MAX_IMAGE_BYTES {
+            if let Some(target) = settings.external_redirect_at("extensions", name, now) { return redirect(target); }
+            let Some(file) = crate::extensions::image_file(name, &cfg.extensions_root(), &cfg.mirror_dir()) else {
                 return empty(StatusCode::NOT_FOUND);
-            }
-            (data, crate::extensions::content_type(name), "public, max-age=86400", false)
+            };
+            return crate::util::stream_file(&file, crate::extensions::content_type(name),
+                "public, max-age=86400", headers, method, crate::extensions::MAX_IMAGE_BYTES)
+                .unwrap_or_else(|| empty(StatusCode::NOT_FOUND));
         }
         _ if path.starts_with("/tv/releases/") => {
             let name = &path["/tv/releases/".len()..];
             // Update packages follow the same APK download address as the public
             // download page: external base (302) first, then the resource 302, then local.
-            if let Some(target) = settings.apk_download_redirect(name) { return redirect(target); }
-            if let Some(target) = settings.external_redirect("releases", name) { return redirect(target); }
-            let limit = crate::extensions::MAX_APK_BYTES;
+            if let Some(target) = settings.apk_download_redirect_at(name, now) { return redirect(target); }
+            if let Some(target) = settings.external_redirect_at("releases", name, now) { return redirect(target); }
+            if !crate::util::path_safe_name(name) { return empty(StatusCode::NOT_FOUND); }
             let file = cfg.releases_dir().join(name);
-            let data = if crate::util::path_safe_name(name)
-                && matches!(crate::util::regular_size(&file), Ok(n) if n > 0 && n <= limit) {
-                std::fs::read(&file).unwrap_or_default()
-            } else { Vec::new() };
-            if data.is_empty() { return empty(StatusCode::NOT_FOUND); }
-            (data, "application/vnd.android.package-archive", "public, max-age=86400", false)
+            return crate::util::stream_file(&file, "application/vnd.android.package-archive",
+                "public, max-age=86400", headers, method, crate::extensions::MAX_APK_BYTES)
+                .unwrap_or_else(|| empty(StatusCode::NOT_FOUND));
         }
         _ if path.starts_with("/tv/app-icons/") => {
             let name = &path["/tv/app-icons/".len()..];
-            if let Some(target) = settings.external_redirect("app-icons", name) { return redirect(target); }
-            let data = crate::app_icons::image_file(&cfg, name).and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
-            if data.is_empty() { return empty(StatusCode::NOT_FOUND); }
-            (data, crate::app_icons::content_type(name), "public, max-age=31536000, immutable", false)
+            if let Some(target) = settings.external_redirect_at("app-icons", name, now) { return redirect(target); }
+            let Some(file) = crate::app_icons::image_file(&cfg, name) else { return empty(StatusCode::NOT_FOUND); };
+            return crate::util::stream_file(&file, crate::app_icons::content_type(name),
+                "public, max-age=31536000, immutable", headers, method, crate::app_icons::MAX_IMAGE_BYTES as u64)
+                .unwrap_or_else(|| empty(StatusCode::NOT_FOUND));
         }
         _ if path.starts_with("/tv/wallpapers/") => {
             let name = &path["/tv/wallpapers/".len()..];
-            if let Some(target) = settings.external_redirect("wallpapers", name) { return redirect(target); }
-            let Some(data) = crate::wallpaper::serve_file(&cfg, name) else { return empty(StatusCode::NOT_FOUND); };
-            (data, crate::wallpaper::mime_type(name), "public, max-age=86400", false)
+            if let Some(target) = settings.external_redirect_at("wallpapers", name, now) { return redirect(target); }
+            let Some((file, limit)) = crate::wallpaper::serve_file_path(&cfg, name) else {
+                return empty(StatusCode::NOT_FOUND);
+            };
+            return crate::util::stream_file(&file, crate::wallpaper::mime_type(name),
+                "public, max-age=86400", headers, method, limit)
+                .unwrap_or_else(|| empty(StatusCode::NOT_FOUND));
         }
         _ if path.starts_with("/external/") || path.starts_with("/alist/") => {
             let rest = path.strip_prefix("/external/").or_else(|| path.strip_prefix("/alist/")).unwrap_or("");
             let Some((subdir, name)) = rest.trim_start_matches('/').rsplit_once('/') else { return empty(StatusCode::NOT_FOUND); };
-            let Some(target) = settings.external_redirect(subdir, name) else { return empty(StatusCode::NOT_FOUND); };
+            let Some(target) = settings.external_redirect_at(subdir, name, now) else { return empty(StatusCode::NOT_FOUND); };
             return redirect(target);
         }
         _ => return empty(StatusCode::NOT_FOUND),

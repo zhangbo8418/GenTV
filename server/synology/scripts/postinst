@@ -73,6 +73,7 @@ if [ ! -f "${SETTINGS}" ]; then
   "official_api_2": "",
   "proxy_url": "",
   "external_resource_url": "${EXTERNAL_URL}",
+  "external_resource_sticky_sec": 300,
   "apk_download_base_url": "",
   "apk_bake_url": ""
 }
@@ -89,9 +90,18 @@ if [ -d "${TARGET}/ui" ]; then
   ln -sf "${PACKAGE_VAR}/ui-port.txt" "${TARGET}/ui/port.txt"
 fi
 
-# Runtime config is exclusively ${SETTINGS}; remove any legacy environment file
-# so DSM's package environment panel stays clean.
-rm -f "${PACKAGE_ETC}/GenTVServer.env"
+# JRE / tool paths still need runtime environment variables for apksigner and Java.
+# Runtime settings themselves live in ${SETTINGS} (settings.json).
+{
+  echo "GENTV_SETTINGS_FILE=${SETTINGS}"
+  echo "GENTV_DATA_DIR=${DATA_DIR}"
+  echo "GENTV_PORT=${PORT}"
+  echo "GENTV_TARGET_DIR=${TARGET}"
+  if [ -x "${TARGET}/jre/bin/java" ]; then
+    echo "JAVA_HOME=${TARGET}/jre"
+  fi
+} > "${PACKAGE_ETC}/GenTVServer.env"
+chmod 644 "${PACKAGE_ETC}/GenTVServer.env"
 
 # DSM runs install scripts as root; hand the writable directories to the
 # package user so the service and the admin UI can persist settings/resources.

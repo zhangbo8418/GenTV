@@ -2,9 +2,9 @@ use crate::admin::{count_files, public_page_url};
 use crate::apk::{self, ApkKind, Paths};
 use crate::settings::Settings;
 use crate::state::AppState;
-use crate::util::{empty, response};
+use crate::util::{empty, now_sec, response};
 use axum::body::Body;
-use axum::http::{header, HeaderValue, Method, Response, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -25,7 +25,7 @@ const ASSETS: &[(&str, &[u8], &str)] = &[
 
 /// Public, unauthenticated endpoints: the static download page and the baked
 /// TV / phone APKs. Everything admin-related stays behind `/api/admin/*` and the DSM CGI.
-pub fn handle(st: &AppState, method: &Method, path: &str) -> Option<Response<Body>> {
+pub fn handle(st: &AppState, method: &Method, path: &str, headers: &HeaderMap) -> Option<Response<Body>> {
     if method != Method::GET && method != Method::HEAD { return None; }
     if let Some(name) = path.strip_prefix("/assets/") {
         if let Some((_, bytes, content_type)) = ASSETS.iter().find(|(n, _, _)| *n == name) {
@@ -38,8 +38,8 @@ pub fn handle(st: &AppState, method: &Method, path: &str) -> Option<Response<Bod
         "/" | "/download" | "/download/" | "/download/index.html" => Some(html_page(method)),
         "/favicon.ico" => Some(empty(StatusCode::NO_CONTENT)),
         "/api/public/info" => Some(json_response(StatusCode::OK, &info(st), method)),
-        "/download/gentv-tv.apk" | "/download/gentv.apk" => Some(apk_download(st, ApkKind::Tv, method)),
-        "/download/gentv-phone.apk" | "/download/gentv-mobile.apk" => Some(apk_download(st, ApkKind::Phone, method)),
+        "/download/gentv-tv.apk" | "/download/gentv.apk" => Some(apk_download(st, ApkKind::Tv, method, headers)),
+        "/download/gentv-phone.apk" | "/download/gentv-mobile.apk" => Some(apk_download(st, ApkKind::Phone, method, headers)),
         _ => None,
     }
 }
@@ -79,10 +79,10 @@ fn local_apk_file(st: &AppState, settings: &Settings, paths: &Paths, kind: ApkKi
     if shared.is_file() { return Some((shared, false)); }
     None
 }
-fn apk_download(st: &AppState, kind: ApkKind, method: &Method) -> Response<Body> {
+fn apk_download(st: &AppState, kind: ApkKind, method: &Method, headers: &HeaderMap) -> Response<Body> {
     let settings = st.settings.read().map(|s| s.clone()).unwrap_or_default();
-    // External 302 mode (same idea as the resource address): redirect to the configured host.
-    if let Some(location) = settings.apk_download_redirect(kind.download_name()) {
+    // External 302 mode (same idea as the resource address): sticky target within the window.
+    if let Some(location) = settings.apk_download_redirect_at(kind.download_name(), now_sec()) {
         let mut out = empty(StatusCode::FOUND);
         out.headers_mut().insert(header::LOCATION,
             HeaderValue::from_str(&location).unwrap_or(HeaderValue::from_static("")));
@@ -93,15 +93,13 @@ fn apk_download(st: &AppState, kind: ApkKind, method: &Method) -> Response<Body>
     let Some((file, _)) = local_apk_file(st, &settings, &paths, kind) else {
         return empty(StatusCode::NOT_FOUND);
     };
-    let Ok(bytes) = std::fs::read(&file) else { return empty(StatusCode::NOT_FOUND); };
-    let len = bytes.len();
-    let mut out = response(StatusCode::OK,
-        if *method == Method::HEAD { Vec::new() } else { bytes },
-        "application/vnd.android.package-archive", "no-store");
+    let mut out = crate::util::stream_file(&file, "application/vnd.android.package-archive",
+        "no-store", headers, method, crate::extensions::MAX_APK_BYTES)
+        .unwrap_or_else(|| empty(StatusCode::NOT_FOUND));
+    if out.status() == StatusCode::NOT_FOUND { return out; }
     let disposition = format!("attachment; filename=\"{}\"", kind.download_name());
     out.headers_mut().insert(header::CONTENT_DISPOSITION,
         HeaderValue::from_str(&disposition).unwrap_or(HeaderValue::from_static("attachment")));
-    out.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from_str(&len.to_string()).unwrap());
     out
 }
 

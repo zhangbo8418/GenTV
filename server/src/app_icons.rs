@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 const MAX_LIST_BYTES: usize = 1024 * 1024;
-const MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ICONS: usize = 1000;
 const MAX_SIDE: u32 = 4096;
 const TIMEOUT: Duration = Duration::from_secs(20);

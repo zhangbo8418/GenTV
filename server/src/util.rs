@@ -1,5 +1,5 @@
 use axum::body::Body;
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use hmac::{Hmac, Mac};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -70,6 +70,81 @@ pub fn with_etag(mut resp: Response, body: &[u8], headers: &HeaderMap, cache: &s
 pub fn regular_size(path: &Path) -> std::io::Result<u64> {
     let meta = fs::symlink_metadata(path)?;
     Ok(if meta.file_type().is_file() { meta.len() } else { 0 })
+}
+
+/// Stream a regular file directly from disk with a metadata-based ETag and single
+/// byte-range support, so many concurrent clients downloading wallpapers/APKs
+/// never buffer whole files in RAM.
+pub fn stream_file(
+    path: &Path, content_type: &'static str, cache: &'static str,
+    headers: &HeaderMap, method: &Method, max_bytes: u64,
+) -> Option<Response> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > max_bytes { return None; }
+    let size = meta.len();
+    let mtime = meta.modified().ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs()).unwrap_or(0);
+    let etag = format!("\"{:x}-{:x}\"", size, mtime);
+    if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag.as_str()) {
+        let mut out = Response::new(Body::empty());
+        *out.status_mut() = StatusCode::NOT_MODIFIED;
+        out.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+        out.headers_mut().insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
+        return Some(out);
+    }
+    let mut file = fs::File::open(path).ok()?;
+    let (status, start, length) = match headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        Some(spec) if spec.starts_with("bytes=") => match parse_byte_range(&spec[6..], size) {
+            Some((start, end)) => (StatusCode::PARTIAL_CONTENT, start, end - start + 1),
+            None => {
+                let mut out = empty(StatusCode::RANGE_NOT_SATISFIABLE);
+                if let Ok(v) = HeaderValue::from_str(&format!("bytes */{size}")) {
+                    out.headers_mut().insert(header::CONTENT_RANGE, v);
+                }
+                return Some(out);
+            }
+        },
+        _ => (StatusCode::OK, 0, size),
+    };
+    if start > 0 {
+        use std::io::Seek;
+        file.seek(std::io::SeekFrom::Start(start)).ok()?;
+    }
+    let reader = tokio::fs::File::from_std(file);
+    let reader = tokio::io::AsyncReadExt::take(reader, length);
+    let stream = tokio_util::io::ReaderStream::with_capacity(reader, 64 * 1024);
+    let mut out = Response::new(if *method == Method::HEAD { Body::empty() } else { Body::from_stream(stream) });
+    *out.status_mut() = status;
+    out.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    out.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    out.headers_mut().insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
+    out.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    out.headers_mut().insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    out.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from_str(&length.to_string()).unwrap());
+    if status == StatusCode::PARTIAL_CONTENT {
+        if let Ok(v) = HeaderValue::from_str(&format!("bytes {}-{}/{size}", start, start + length - 1)) {
+            out.headers_mut().insert(header::CONTENT_RANGE, v);
+        }
+    }
+    Some(out)
+}
+
+/// Parse a single `bytes=start-end`, `bytes=start-` or `bytes=-suffix` range.
+pub fn parse_byte_range(spec: &str, size: u64) -> Option<(u64, u64)> {
+    if size == 0 { return None; }
+    let spec = spec.split(',').next()?.trim();
+    let (left, right) = spec.split_once('-')?;
+    let (start, end) = if left.is_empty() {
+        let suffix: u64 = right.parse().ok()?;
+        if suffix == 0 { return None; }
+        (size.saturating_sub(suffix), size - 1)
+    } else {
+        let start: u64 = left.parse().ok()?;
+        let end: u64 = if right.is_empty() { size - 1 } else { right.parse::<u64>().ok()?.min(size - 1) };
+        (start, end)
+    };
+    (start < size && start <= end).then_some((start, end))
 }
 
 pub fn atomic_write(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {

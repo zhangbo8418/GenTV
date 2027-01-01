@@ -224,12 +224,18 @@ pub fn mime_type(name: &str) -> &'static str {
     }
 }
 
-pub fn serve_file(cfg: &Config, name: &str) -> Option<Vec<u8>> {
+/// Resolve a validated wallpaper path plus its size limit so HTTP can stream it
+/// instead of buffering the whole file in memory.
+pub fn serve_file_path(cfg: &Config, name: &str) -> Option<(std::path::PathBuf, u64)> {
     if !crate::util::path_safe_name(name) { return None; }
     let limit = if is_video(name) { MAX_VIDEO_BYTES } else { MAX_BYTES };
     let path = cfg.media.join(name);
     let valid = if is_video(name) { available_file(&path, limit) } else { available_image(&path) };
-    if !valid { return None; }
+    valid.then_some((path, limit))
+}
+
+pub fn serve_file(cfg: &Config, name: &str) -> Option<Vec<u8>> {
+    let (path, limit) = serve_file_path(cfg, name)?;
     let data = fs::read(&path).ok()?;
     (!data.is_empty() && data.len() as u64 <= limit).then_some(data)
 }

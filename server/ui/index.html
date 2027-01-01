@@ -119,7 +119,7 @@
                 <section class="tab" id="tab-sync">
                     <div class="card">
                         <h3>从官方 API 同步资源</h3>
-                        <p class="desc">一键下载官方壁纸、Gen 扩展（含截图与 APK）、应用图标与更新清单到共享目录；已存在的文件会自动跳过。</p>
+                        <p class="desc">一键下载官方壁纸、Gen 扩展（含截图与 APK）、应用图标与更新清单到共享目录；已存在的文件会自动跳过。任务在服务端后台执行，关闭页面不会中断，重新打开即可查看完成度。</p>
                         <div class="field">
                             <label for="official_api">官方 API 地址</label>
                             <div>
@@ -155,13 +155,20 @@
                 <section class="tab" id="tab-external">
                     <div class="card">
                         <h3>外部资源地址（302 跳转）</h3>
-                        <p class="desc">留空时直接用共享目录提供资源；填写外部地址后，所有资源请求会像 tvbox-repo 一样 302 跳转到该地址，节省 NAS 带宽。</p>
+                        <p class="desc">留空时直接用共享目录提供资源；填写外部地址后，所有资源请求会像 tvbox-repo 一样 302 跳转到该地址，节省 NAS 带宽。本地文件采用流式下发并支持 Range 断点续传，多人同时下载不会把整包读进内存。</p>
                         <div class="field">
                             <label for="external_resource_url">外部资源地址</label>
                             <div>
                                 <input id="external_resource_url"
                                     placeholder="留空 = 使用共享目录，例如 http://192.168.1.20:5246/d/GenTV">
-                                <div class="hint">例如官方 API <code>https://api.gentv.app/tv</code>，或指向共享目录的 Alist 直链 <code>http://192.168.1.20:5246/d/GenTV</code>。请求 <code>/tv/wallpapers/x.mp4</code> 将 302 到 <code>.../wallpapers/x.mp4</code>（extensions / releases / app-icons 同理）。</div>
+                                <div class="hint">可填写多个地址（换行、逗号或分号分隔）分摊负载。例如官方 API <code>https://api.gentv.app/tv</code>，或指向共享目录的 Alist 直链 <code>http://192.168.1.20:5246/d/GenTV</code>。请求 <code>/tv/wallpapers/x.mp4</code> 将 302 到 <code>.../wallpapers/x.mp4</code>（extensions / releases / app-icons 同理）。</div>
+                            </div>
+                        </div>
+                        <div class="field">
+                            <label for="external_resource_sticky_sec">302 粘性窗口（秒）</label>
+                            <div>
+                                <input id="external_resource_sticky_sec" type="number" min="1" max="86400" placeholder="默认 300">
+                                <div class="hint">同一时间窗口内，相同资源地址始终返回同一个 302 目标地址，避免客户端/CDN 来回切换；窗口结束后按地址轮换到下一个外部地址。留空或 0 表示 300 秒。</div>
                             </div>
                         </div>
                         <div class="actions">
@@ -174,7 +181,7 @@
                 <section class="tab" id="tab-apk">
                     <div class="card">
                         <h3>APK 生成与签名</h3>
-                        <p class="desc">把服务器地址写入电视端与手机端 APK 模板并重新签名，设备安装后即可直连本服务端，其余官方功能保持不变。</p>
+                        <p class="desc">把服务器地址写入电视端与手机端 APK 模板并重新签名，设备安装后即可直连本服务端，其余官方功能保持不变。签名在服务端后台执行，关闭页面不会中断，重新打开即可查看完成度。</p>
                         <div class="field">
                             <label for="apk_bake_url">写入 APK 的地址</label>
                             <div>
@@ -186,7 +193,7 @@
                             <label for="apk_download_base_url">APK 下载地址（外部 302，可选）</label>
                             <div>
                                 <input id="apk_download_base_url" placeholder="留空 = 由本服务器提供烤包后的 APK">
-                                <div class="hint">与「外部资源地址」同样的本地 / 302 思路：留空时下载页的 APK 与客户端更新包都由本服务器直接下发；填写后 <code>/download/gentv-tv.apk</code>、<code>/download/gentv-phone.apk</code> 会 302 到 <code>{该地址}/gentv-tv.apk</code>、<code>{该地址}/gentv-phone.apk</code>，客户端更新包 <code>/tv/releases/&lt;文件名&gt;.apk</code> 也会 302 到 <code>{该地址}/&lt;文件名&gt;.apk</code>（与下载页同源），可指向 Alist 或 CDN。</div>
+                                <div class="hint">与「外部资源地址」同样的本地 / 302 思路：留空时下载页的 APK 与客户端更新包都由本服务器流式下发；填写后 <code>/download/gentv-tv.apk</code>、<code>/download/gentv-phone.apk</code> 会 302 到 <code>{该地址}/gentv-tv.apk</code>、<code>{该地址}/gentv-phone.apk</code>，客户端更新包 <code>/tv/releases/&lt;文件名&gt;.apk</code> 也会 302 到 <code>{该地址}/&lt;文件名&gt;.apk</code>（与下载页同源），可指向 Alist 或 CDN，同样支持多地址与粘性窗口。</div>
                             </div>
                         </div>
                         <div class="field">

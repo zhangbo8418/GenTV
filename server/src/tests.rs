@@ -300,4 +300,81 @@ mod unit {
         assert_eq!(body["api_base"], "http://192.168.1.10:18765/tv/");
         assert!(body["version"].as_str().map(|v| !v.is_empty()).unwrap_or(false));
     }
+
+    #[test]
+    fn external_302_is_sticky_within_window_and_rotates_after() {
+        let mut s = crate::settings::Settings {
+            external_resource_url: "https://cdn-a.example.com/genv, https://cdn-b.example.com/genv/\n".into(),
+            apk_download_base_url: "https://apk-a.example.com/\nhttps://apk-b.example.com/".into(),
+            external_resource_sticky_sec: 300,
+            ..Default::default()
+        };
+        assert_eq!(s.external_roots(), vec!["https://cdn-a.example.com/genv", "https://cdn-b.example.com/genv"]);
+        assert_eq!(s.apk_download_roots(), vec!["https://apk-a.example.com", "https://apk-b.example.com"]);
+        assert_eq!(s.sticky_window_sec(), 300);
+        let first = s.external_redirect_at("wallpapers", "loop.mp4", 10).unwrap();
+        for t in [11, 120, 299] {
+            assert_eq!(s.external_redirect_at("wallpapers", "loop.mp4", t).unwrap(), first);
+        }
+        let next = s.external_redirect_at("wallpapers", "loop.mp4", 300).unwrap();
+        assert_ne!(next, first);
+        assert!(next.ends_with("/wallpapers/loop.mp4"));
+        assert!(first.ends_with("/wallpapers/loop.mp4"));
+        // APK download 302 (public page + update package) shares the same sticky root.
+        let apk = s.apk_download_redirect_at("gentv-tv.apk", 10).unwrap();
+        assert_eq!(s.apk_download_redirect_at("gentv-tv.apk", 299).unwrap(), apk);
+        assert_ne!(s.apk_download_redirect_at("gentv-tv.apk", 300).unwrap(), apk);
+        // Changing the sticky window changes the configured value, not validation.
+        s.external_resource_sticky_sec = 0;
+        assert_eq!(s.sticky_window_sec(), 300);
+        s.external_resource_sticky_sec = 90000;
+        assert!(crate::settings::validate(&s).is_err());
+    }
+
+    #[test]
+    fn stream_file_supports_head_range_and_etag() {
+        use axum::body::to_bytes;
+        use axum::http::{header, HeaderMap, Method, StatusCode};
+        let root = temp_dir("stream-file");
+        let file = root.join("sample.bin");
+        fs::write(&file, b"0123456789").unwrap();
+        let mut headers = HeaderMap::new();
+        let resp = crate::util::stream_file(&file, "application/octet-stream", "no-store",
+            &headers, &Method::GET, 1024).unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers()[header::CONTENT_LENGTH], "10");
+        assert_eq!(resp.headers()[header::ACCEPT_RANGES], "bytes");
+        let etag = resp.headers()[header::ETAG].clone();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let body = rt.block_on(to_bytes(resp.into_body(), 1024)).unwrap();
+        assert_eq!(&body[..], b"0123456789");
+
+        headers.insert(header::IF_NONE_MATCH, etag);
+        let resp = crate::util::stream_file(&file, "application/octet-stream", "no-store",
+            &headers, &Method::GET, 1024).unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_MODIFIED);
+
+        headers.remove(header::IF_NONE_MATCH);
+        headers.insert(header::RANGE, "bytes=3-6".parse().unwrap());
+        let resp = crate::util::stream_file(&file, "application/octet-stream", "no-store",
+            &headers, &Method::GET, 1024).unwrap();
+        assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(resp.headers()[header::CONTENT_RANGE], "bytes 3-6/10");
+        assert_eq!(resp.headers()[header::CONTENT_LENGTH], "4");
+        let body = rt.block_on(to_bytes(resp.into_body(), 1024)).unwrap();
+        assert_eq!(&body[..], b"3456");
+
+        let resp = crate::util::stream_file(&file, "application/octet-stream", "no-store",
+            &headers, &Method::HEAD, 1024).unwrap();
+        assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(resp.headers()[header::CONTENT_LENGTH], "4");
+
+        headers.insert(header::RANGE, "bytes=999-".parse().unwrap());
+        let resp = crate::util::stream_file(&file, "application/octet-stream", "no-store",
+            &headers, &Method::GET, 1024).unwrap();
+        assert_eq!(resp.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(resp.headers()[header::CONTENT_RANGE], "bytes */10");
+        assert_eq!(crate::util::parse_byte_range("-3", 10), Some((7, 9)));
+        assert_eq!(crate::util::parse_byte_range("5-", 10), Some((5, 9)));
+    }
 }

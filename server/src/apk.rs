@@ -70,13 +70,18 @@ pub struct Paths {
 
 impl Paths {
     pub fn from_cfg(cfg: &Config) -> Self {
-        let target = cfg.target.clone();
+        // JRE / apktool paths may be overridden by the DSM package environment
+        // (JAVA_HOME, GENTV_TARGET_DIR); runtime settings still come from settings.json.
+        let target = std::env::var("GENTV_TARGET_DIR").ok().map(PathBuf::from)
+            .filter(|p| p.is_dir()).unwrap_or_else(|| cfg.target.clone());
+        let tmp = std::env::var("TMPDIR").ok().map(PathBuf::from)
+            .filter(|p| p.is_dir()).unwrap_or_else(|| cfg.state.join("tmp"));
         Self {
             data: cfg.state.clone(),
             java: find_java(&target),
             apksigner: target.join("apktool").join("apksigner.jar"),
             signapk_jar: target.join("apktool").join("SignApk").join("signapk.jar"),
-            tmp: cfg.state.join("tmp"),
+            tmp,
             target,
         }
     }
@@ -108,6 +113,10 @@ impl Paths {
 }
 
 fn find_java(target: &Path) -> String {
+    if let Ok(home) = std::env::var("JAVA_HOME") {
+        let p = Path::new(&home).join("bin").join("java");
+        if p.is_file() { return p.to_string_lossy().to_string(); }
+    }
     let bundled = target.join("jre").join("bin").join("java");
     if bundled.is_file() { return bundled.to_string_lossy().to_string(); }
     for cand in [

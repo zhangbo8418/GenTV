@@ -68,6 +68,11 @@ pub fn handle(
             }
             if let Some(p) = incoming.get("port").and_then(Value::as_u64) { next.port = p as u16; }
             else if let Some(p) = incoming.get("port").and_then(Value::as_str).and_then(|s| s.parse::<u16>().ok()) { next.port = p; }
+            if let Some(v) = incoming.get("external_resource_sticky_sec").and_then(Value::as_u64) {
+                next.external_resource_sticky_sec = v;
+            } else if let Some(v) = incoming.get("external_resource_sticky_sec").and_then(Value::as_str).and_then(|s| s.parse::<u64>().ok()) {
+                next.external_resource_sticky_sec = v;
+            }
             if let Err(err) = settings::validate(&next) {
                 return Some(json_response(StatusCode::BAD_REQUEST, &json!({"ok": false, "error": err})));
             }
@@ -111,6 +116,16 @@ pub fn handle(
         (Method::GET, "/api/admin/sync/status") => {
             Some(json_response(StatusCode::OK, &json!({"ok": true, "sync": st.sync.status()})))
         }
+        /// Lightweight single-poll endpoint for background job progress.
+        /// Avoids directory scans, signing checks and APK stats on every poll so
+        /// DSM's CGI authentication/proxy is not overloaded by the admin page.
+        (Method::GET, "/api/admin/progress") => {
+            Some(json_response(StatusCode::OK, &json!({
+                "ok": true,
+                "sync": st.sync.status(),
+                "bake": job.status(),
+            })))
+        }
         (Method::POST, "/api/admin/signing/generate") => {
             match apk::generate_signing(&paths, &settings) {
                 Ok(v) => Some(json_response(StatusCode::OK, &v)),
@@ -151,18 +166,22 @@ pub fn handle(
             let kind = crate::http::query_pairs(query).get("kind")
                 .and_then(|s| apk::ApkKind::parse(s)).unwrap_or(apk::ApkKind::Tv);
             let file = paths.output(kind);
-            let Ok(bytes) = std::fs::read(&file) else { return Some(empty(StatusCode::NOT_FOUND)); };
-            let mut out = response(StatusCode::OK, bytes, "application/vnd.android.package-archive", "no-store");
+            let mut out = crate::util::stream_file(&file, "application/vnd.android.package-archive",
+                "no-store", headers, method, crate::extensions::MAX_APK_BYTES)
+                .unwrap_or_else(|| empty(StatusCode::NOT_FOUND));
+            if out.status() == StatusCode::NOT_FOUND { return Some(out); }
             let disposition = format!("attachment; filename=\"{}\"", kind.output_name());
             out.headers_mut().insert(header::CONTENT_DISPOSITION,
                 HeaderValue::from_str(&disposition).unwrap_or(HeaderValue::from_static("attachment")));
             Some(out)
         }
         (Method::GET, "/api/admin/external/test") | (Method::GET, "/api/admin/alist/test") => {
-            let url = settings.external_resource_url.trim();
-            if url.is_empty() { return Some(json_response(StatusCode::BAD_REQUEST, &json!({"ok": false, "error": "未设置外部资源地址（当前使用共享目录）"}))); }
-            let ok = test_url(url);
-            Some(json_response(StatusCode::OK, &json!({"ok": ok, "sample": format!("{}/wallpapers/loop.mp4", url.trim_end_matches('/')),
+            let roots = settings.external_roots();
+            let Some(url) = roots.first().cloned() else {
+                return Some(json_response(StatusCode::BAD_REQUEST, &json!({"ok": false, "error": "未设置外部资源地址（当前使用共享目录）"})));
+            };
+            let ok = test_url(&url);
+            Some(json_response(StatusCode::OK, &json!({"ok": ok, "sample": format!("{url}/wallpapers/loop.mp4"),
                 "message": if ok {"外部资源地址可达"} else {"无法连接外部资源地址，请检查地址"}})))
         }
         (Method::GET, "/api/admin/status") => Some(json_response(StatusCode::OK, &status_payload(&st.cfg, &settings))),
@@ -203,6 +222,7 @@ fn set_field(s: &mut Settings, key: &str, value: String) {
         "proxy_url" => s.proxy_url = value,
         "external_resource_url" => s.external_resource_url = value,
         "apk_download_base_url" => s.apk_download_base_url = value,
+        "external_resource_sticky_sec" => s.external_resource_sticky_sec = value.parse().unwrap_or(300),
         "apk_bake_url" => s.apk_bake_url = value,
         "signing_cert" => s.signing_cert = value,
         "signing_key" => s.signing_key = value,
@@ -222,6 +242,7 @@ pub(crate) fn status_payload(cfg: &crate::config::Config, settings: &Settings) -
     let extensions = if !settings.data_dir.trim().is_empty() {
         Path::new(settings.data_dir.trim()).join("extensions")
     } else { cfg.extensions.clone() };
+    let (media_files, extension_files) = cached_counts(&media, &extensions);
     json!({
         "ok": true,
         "listen": format!("{}:{}", cfg.host, cfg.port),
@@ -233,9 +254,12 @@ pub(crate) fn status_payload(cfg: &crate::config::Config, settings: &Settings) -
         "official_apis": settings.official_roots(),
         "proxy_url": settings.proxy_url,
         "external_resource_url": settings.external_resource_url,
+        "external_roots": settings.external_roots(),
         "apk_download_base_url": settings.apk_download_base_url,
-        "media_files": count_files(&media),
-        "extension_files": count_files(&extensions),
+        "apk_download_roots": settings.apk_download_roots(),
+        "external_resource_sticky_sec": settings.sticky_window_sec(),
+        "media_files": media_files,
+        "extension_files": extension_files,
         "public_page": public_page_url(settings),
         "pid": std::process::id(),
     })
@@ -257,6 +281,26 @@ pub(crate) fn public_page_url(settings: &Settings) -> String {
     let default_port = (proto == "http" && settings.port == 80) || (proto == "https" && settings.port == 443);
     if default_port { format!("{proto}://{host}/") }
     else { format!("{proto}://{host}:{}/", settings.port) }
+}
+
+/// Cache directory counts for 15s so repeated admin config/status requests do
+/// not walk thousands of resource files on the NAS.
+fn cached_counts(media: &Path, extensions: &Path) -> (usize, usize) {
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, std::path::PathBuf, std::path::PathBuf, usize, usize)>> =
+        std::sync::Mutex::new(None);
+    let key = (media.to_path_buf(), extensions.to_path_buf());
+    if let Ok(cache) = CACHE.lock() {
+        if let Some((at, m, e, mc, ec)) = cache.as_ref() {
+            if at.elapsed() < std::time::Duration::from_secs(15) && *m == key.0 && *e == key.1 {
+                return (*mc, *ec);
+            }
+        }
+    }
+    let (mc, ec) = (count_files(media), count_files(extensions));
+    if let Ok(mut cache) = CACHE.lock() {
+        *cache = Some((std::time::Instant::now(), key.0, key.1, mc, ec));
+    }
+    (mc, ec)
 }
 
 pub(crate) fn count_files(dir: &Path) -> usize {
