@@ -524,13 +524,19 @@ pub fn baked_updated_at(paths: &Paths, kind: ApkKind) -> i64 {
 }
 
 /// Silent startup bake so the downloadable APKs match the saved server address.
+/// A rebuilt template (new SPK with client fixes) also triggers a re-bake.
 pub fn bake_if_configured(paths: &Paths, settings: &Settings, job: &BakeJob) {
     if !paths.keystore(settings).is_file() { return; }
     let url = settings.api_base();
     for kind in ApkKind::ALL {
         if !paths.can_bake(settings, kind) { continue; }
         let (ready, _, prev) = baked_info(paths, kind);
-        if ready && prev == url { continue; }
+        let template_newer = match (std::fs::metadata(paths.template(kind)).and_then(|m| m.modified()),
+                                    std::fs::metadata(paths.output(kind)).and_then(|m| m.modified())) {
+            (Ok(t), Ok(o)) => t > o,
+            _ => false,
+        };
+        if ready && prev == url && !template_newer { continue; }
         let _ = job.start(paths.clone(), settings.clone(), url.clone(), kind);
     }
 }
