@@ -57,7 +57,7 @@ class MainActivity : ComponentActivity() {
                     launcherApk = { home -> runCatching { app.assets.open("launcher/${home.asset}").use { it.readBytes() } }.getOrNull() },
                     iconFromApk = com.gentv.mobile.data.ApkIcons(app, store)::iconFromApk,
                     labelFromApk = com.gentv.mobile.data.ApkIcons(app, store)::labelFromApk,
-                    updates = if (BuildConfig.UPDATE_API.isBlank() || !com.gentv.mobile.data.UpdateCheck.needed(installerOf(app.packageName))) null
+                    updates = if (com.gentv.mobile.data.UpdateCheck.LATEST_URL.isBlank() || !com.gentv.mobile.data.UpdateCheck.needed(installerOf(app.packageName))) null
                         else com.gentv.mobile.data.UpdateCheck(store.updateFile, BuildConfig.VERSION_NAME, ::httpGet),
                     looks = { id -> com.gentv.mobile.data.Looks.load(app.assets, id) },
                     photoWallpaper = { f -> com.gentv.mobile.data.Wallpaper.fromPhoto(f.size) { f.open() } },

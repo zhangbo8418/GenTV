@@ -151,12 +151,27 @@
                 <section class="tab" id="tab-apk">
                     <div class="card">
                         <h3>APK 生成与签名</h3>
-                        <p class="desc">把服务器地址写入官方 APK 模板并重新签名，电视安装后即可直连本服务端，其余官方功能保持不变。</p>
+                        <p class="desc">把服务器地址写入电视端与手机端 APK 模板并重新签名，设备安装后即可直连本服务端，其余官方功能保持不变。</p>
                         <div class="field">
                             <label for="apk_bake_url">写入 APK 的地址</label>
                             <div>
                                 <input id="apk_bake_url" placeholder="留空则使用对外 API 地址">
                                 <div class="hint">例如 <code>http://192.168.1.10:18765/tv/</code>。</div>
+                            </div>
+                        </div>
+                        <div class="field">
+                            <label for="apk_download_base_url">APK 下载地址（外部 302，可选）</label>
+                            <div>
+                                <input id="apk_download_base_url" placeholder="留空 = 由本服务器提供烤包后的 APK">
+                                <div class="hint">与「外部资源地址」同样的本地 / 302 思路：留空时下载页的 APK 由本服务器直接下发；填写后 <code>/download/gentv-tv.apk</code> 与 <code>/download/gentv-phone.apk</code> 会 302 到 <code>{该地址}/gentv-tv.apk</code> 与 <code>{该地址}/gentv-phone.apk</code>，可指向 Alist 或 CDN。</div>
+                            </div>
+                        </div>
+                        <div class="field">
+                            <label>APK 模板</label>
+                            <div>
+                                <span id="tpl-tv" class="badge">电视端模板 —</span>
+                                <span id="tpl-phone" class="badge">手机端模板 —</span>
+                                <div class="hint">套件内置 <code>client/gentv-tv.apk</code> 与 <code>client/gentv-phone.apk</code>；点击「生成 APK」会依次为两端写入地址并重签。</div>
                             </div>
                         </div>
                         <div class="field">
@@ -169,7 +184,8 @@
                         <div class="actions">
                             <button class="btn ghost" onclick="generateSigning()">生成签名密钥</button>
                             <button class="btn primary" id="bake-btn" onclick="bakeApk()">生成 APK</button>
-                            <a class="btn success" id="download-apk" href="#" style="display:none">下载 APK</a>
+                            <a class="btn success" id="download-apk-tv" href="#" style="display:none">下载电视端 APK</a>
+                            <a class="btn success" id="download-apk-phone" href="#" style="display:none">下载手机端 APK</a>
                         </div>
 
                         <div class="bake" id="bake-panel">

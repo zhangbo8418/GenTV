@@ -374,7 +374,7 @@ class WizardViewModel(
 
     fun checkForUpdates() {
         if (_ui.value.settingsUpdate is com.gentv.mobile.data.UpdateStatus.Checking) return
-        if (BuildConfig.UPDATE_API.isBlank() || updates == null) {
+        if (com.gentv.mobile.data.UpdateCheck.LATEST_URL.isBlank() || updates == null) {
             _ui.update { it.copy(settingsUpdate = com.gentv.mobile.data.UpdateStatus.Unconfigured) }
             return
         }

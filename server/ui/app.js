@@ -55,7 +55,7 @@
     function fill(s) {
         cfg = s || {};
         ['protocol', 'port', 'host', 'public_base_url', 'data_dir', 'official_api',
-            'external_resource_url', 'apk_bake_url'].forEach(function (k) {
+            'external_resource_url', 'apk_download_base_url', 'apk_bake_url'].forEach(function (k) {
                 var el = $(k);
                 if (el) el.value = cfg[k] == null ? '' : cfg[k];
             });
@@ -75,18 +75,29 @@
             $('signing-hint').textContent = d.signing.has_apksigner
                 ? '使用 apksigner 签名（v1 + v2 + v3）'
                 : '仅 SignApk 签名（v1）';
-            $('download-apk').href = PROXY + '/api/admin/apk/download';
-            if (d.apk.ready) {
-                $('download-apk').style.display = 'inline-flex';
-                if (!d.apk.bake || !d.apk.bake.running) {
-                    $('bake-msg').textContent = '已生成 · ' + (d.apk.size / 1048576).toFixed(1) +
-                        ' MB · 写入地址 ' + (d.apk.baked_url || '未知');
+
+            var apk = d.apk || {};
+            var tv = apk.tv || {}, phone = apk.phone || {};
+            $('download-apk-tv').href = PROXY + '/api/admin/apk/download?kind=tv';
+            $('download-apk-phone').href = PROXY + '/api/admin/apk/download?kind=phone';
+            $('download-apk-tv').style.display = tv.ready ? 'inline-flex' : 'none';
+            $('download-apk-phone').style.display = phone.ready ? 'inline-flex' : 'none';
+            $('tpl-tv').textContent = '电视端模板 ' + (tv.template ? '已内置' : '缺失');
+            $('tpl-tv').className = 'badge ' + (tv.template ? 'ok' : 'err');
+            $('tpl-phone').textContent = '手机端模板 ' + (phone.template ? '已内置' : '缺失');
+            $('tpl-phone').className = 'badge ' + (phone.template ? 'ok' : 'err');
+
+            if (!apk.bake || !apk.bake.running) {
+                var parts = [];
+                if (tv.ready) parts.push('电视端 ' + (tv.size / 1048576).toFixed(1) + ' MB');
+                if (phone.ready) parts.push('手机端 ' + (phone.size / 1048576).toFixed(1) + ' MB');
+                if (parts.length) {
+                    $('bake-msg').textContent = '已生成 · ' + parts.join(' · ') +
+                        ' · 写入地址 ' + (tv.baked_url || phone.baked_url || '未知');
                 }
-            } else {
-                $('download-apk').style.display = 'none';
             }
             renderStatus(d.status);
-            pollBake(d.apk.bake);
+            pollBake(apk.bake);
             pollSync(d.sync);
         }).catch(function (e) {
             setConn(false, '连接失败');
@@ -103,6 +114,7 @@
             data_dir: $('data_dir').value.trim(),
             official_api: $('official_api').value.trim(),
             external_resource_url: $('external_resource_url').value.trim(),
+            apk_download_base_url: $('apk_download_base_url').value.trim(),
             apk_bake_url: $('apk_bake_url').value.trim()
         };
         api('/api/admin/config', {
@@ -168,7 +180,7 @@
             body: JSON.stringify({ url: $('apk_bake_url').value.trim() })
         }).then(function (r) { return r.json(); }).then(function (d) {
             if (!d.ok) { notify(d.error || '启动失败', false); return; }
-            notify('已开始生成 APK');
+            notify('已开始生成 APK' + (d.errors && d.errors.length ? '（' + d.errors.join('；') + '）' : ''));
             pollBake(d.bake);
         }).catch(function (e) { notify(e.message || '启动失败', false); });
     }
@@ -207,7 +219,8 @@
         var pct = Math.max(0, Math.min(100, Number(x.percent) || 0));
         $('bake-bar').style.width = pct + '%';
         $('bake-percent').textContent = pct;
-        $('bake-stage').textContent = BAKE_LABELS[phase] || phase;
+        var kindLabel = x.kind === 'phone' ? '手机端 · ' : (x.kind === 'tv' ? '电视端 · ' : '');
+        $('bake-stage').textContent = kindLabel + (BAKE_LABELS[phase] || phase);
         $('bake-msg').textContent = phase === 'done'
             ? (x.message || '生成完成') + (x.url ? ' · 写入地址 ' + x.url : '')
             : (x.message || '空闲');
@@ -252,8 +265,18 @@
             if (x.running) return;
             if (bakeTimer) { clearInterval(bakeTimer); bakeTimer = null; }
             if (x.phase === 'done') {
-                if (wasRunning) notify('APK 生成完成');
+                if (wasRunning) {
+                    var label = x.kind === 'phone' ? '手机端' : (x.kind === 'tv' ? '电视端' : '');
+                    notify(label + ' APK 生成完成');
+                }
                 load();
+                // A second APK (tv -> phone) may be queued right after this one finishes.
+                setTimeout(function () {
+                    api('/api/admin/apk/status').then(function (r) { return r.json(); })
+                        .then(function (d) {
+                            if (d.ok && d.bake && d.bake.running) pollBake(d.bake);
+                        }).catch(function () { });
+                }, 1500);
             } else if (x.phase === 'error') {
                 notify(x.error || x.message || '生成失败', false);
             }
@@ -276,6 +299,7 @@
             ['共享资源目录', s.data_dir],
             ['官方 API', s.official_api],
             ['外部资源地址', s.external_resource_url || '（未设置，使用共享目录）'],
+            ['APK 下载地址', s.apk_download_base_url ? '外部 302 · ' + s.apk_download_base_url : '本地（服务器烤包）'],
             ['媒体文件', s.media_files],
             ['扩展文件', s.extension_files],
             ['用户下载页', s.public_page || ''],

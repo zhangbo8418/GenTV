@@ -35,7 +35,6 @@ pub fn handle(
     let job = &st.bake;
     match (method.clone(), path) {
         (Method::GET, "/api/admin/config") => {
-            let (ready, size, baked_url) = apk::baked_info(&paths);
             let fp = apk::cert_fingerprint(&paths.cert(&settings)).unwrap_or_default();
             let payload = json!({
                 "ok": true,
@@ -46,10 +45,8 @@ pub fn handle(
                     "has_apksigner": paths.apksigner.is_file(),
                 },
                 "apk": {
-                    "ready": ready,
-                    "size": size,
-                    "baked_url": baked_url,
-                    "template": paths.template().is_file(),
+                    "tv": apk_entry(&paths, &settings, apk::ApkKind::Tv),
+                    "phone": apk_entry(&paths, &settings, apk::ApkKind::Phone),
                     "download": "/api/admin/apk/download",
                     "bake": job.status(),
                 },
@@ -64,8 +61,8 @@ pub fn handle(
             };
             let mut next = settings.clone();
             for key in ["protocol", "host", "public_base_url", "data_dir", "official_api",
-                "external_resource_url", "apk_bake_url", "signing_cert", "signing_key",
-                "report_user", "report_password_sha256", "admin_token"] {
+                "external_resource_url", "apk_download_base_url", "apk_bake_url", "signing_cert",
+                "signing_key", "report_user", "report_password_sha256", "admin_token"] {
                 if let Some(v) = incoming.get(key).and_then(Value::as_str) { set_field(&mut next, key, v.trim().to_string()); }
             }
             if let Some(p) = incoming.get("port").and_then(Value::as_u64) { next.port = p as u16; }
@@ -110,23 +107,42 @@ pub fn handle(
         (Method::POST, "/api/admin/apk/bake") => {
             let url = body_json(body).get("url").and_then(Value::as_str)
                 .map(|s| s.trim().to_string()).unwrap_or_else(|| settings.api_base());
-            match job.start(paths.clone(), settings.clone(), url) {
-                Ok(()) => Some(json_response(StatusCode::OK, &json!({"ok": true, "bake": job.status()}))),
-                Err(err) => Some(json_response(StatusCode::BAD_REQUEST, &json!({"ok": false, "error": err}))),
+            let mut started = Vec::new();
+            let mut errors = Vec::new();
+            for kind in apk::ApkKind::ALL {
+                match job.start(paths.clone(), settings.clone(), url.clone(), kind) {
+                    Ok(()) => started.push(kind.key()),
+                    Err(err) => errors.push(format!("{}：{err}", kind.label())),
+                }
+            }
+            if started.is_empty() {
+                Some(json_response(StatusCode::BAD_REQUEST,
+                    &json!({"ok": false, "error": errors.join("；")})))
+            } else {
+                Some(json_response(StatusCode::OK, &json!({
+                    "ok": true, "started": started, "errors": errors, "bake": job.status(),
+                })))
             }
         }
         (Method::GET, "/api/admin/apk/status") => {
-            let (ready, size, baked_url) = apk::baked_info(&paths);
+            let tv = apk_entry(&paths, &settings, apk::ApkKind::Tv);
+            let phone = apk_entry(&paths, &settings, apk::ApkKind::Phone);
             Some(json_response(StatusCode::OK, &json!({
-                "ok": true, "ready": ready, "size": size, "baked_url": baked_url, "bake": job.status(),
+                "ok": true,
+                "ready": tv["ready"], "size": tv["size"], "baked_url": tv["baked_url"],
+                "apks": { "tv": tv, "phone": phone },
+                "bake": job.status(),
             })))
         }
         (Method::GET, "/api/admin/apk/download") => {
-            let file = paths.output();
+            let kind = crate::http::query_pairs(query).get("kind")
+                .and_then(|s| apk::ApkKind::parse(s)).unwrap_or(apk::ApkKind::Tv);
+            let file = paths.output(kind);
             let Ok(bytes) = std::fs::read(&file) else { return Some(empty(StatusCode::NOT_FOUND)); };
             let mut out = response(StatusCode::OK, bytes, "application/vnd.android.package-archive", "no-store");
+            let disposition = format!("attachment; filename=\"{}\"", kind.output_name());
             out.headers_mut().insert(header::CONTENT_DISPOSITION,
-                HeaderValue::from_static("attachment; filename=\"GenTV-selfhosted.apk\""));
+                HeaderValue::from_str(&disposition).unwrap_or(HeaderValue::from_static("attachment")));
             Some(out)
         }
         (Method::GET, "/api/admin/external/test") | (Method::GET, "/api/admin/alist/test") => {
@@ -146,6 +162,22 @@ fn is_loopback(peer: &str) -> bool {
     ip == "127.0.0.1" || ip == "::1" || ip.starts_with("127.")
 }
 
+/// Per-kind APK summary for the admin console.
+fn apk_entry(paths: &Paths, settings: &Settings, kind: apk::ApkKind) -> Value {
+    let (ready, size, baked_url) = apk::baked_info(paths, kind);
+    let _ = settings;
+    json!({
+        "kind": kind.key(),
+        "label": kind.label(),
+        "ready": ready,
+        "size": size,
+        "baked_url": baked_url,
+        "updated_at": apk::baked_updated_at(paths, kind),
+        "template": paths.template(kind).is_file(),
+        "download": format!("/api/admin/apk/download?kind={}", kind.key()),
+    })
+}
+
 fn set_field(s: &mut Settings, key: &str, value: String) {
     match key {
         "protocol" => s.protocol = value,
@@ -154,6 +186,7 @@ fn set_field(s: &mut Settings, key: &str, value: String) {
         "data_dir" => s.data_dir = value,
         "official_api" => s.official_api = value,
         "external_resource_url" => s.external_resource_url = value,
+        "apk_download_base_url" => s.apk_download_base_url = value,
         "apk_bake_url" => s.apk_bake_url = value,
         "signing_cert" => s.signing_cert = value,
         "signing_key" => s.signing_key = value,
@@ -181,6 +214,7 @@ pub(crate) fn status_payload(cfg: &crate::config::Config, settings: &Settings) -
         "data_dir": settings.data_dir,
         "official_api": settings.official_root(),
         "external_resource_url": settings.external_resource_url,
+        "apk_download_base_url": settings.apk_download_base_url,
         "media_files": count_files(&media),
         "extension_files": count_files(&extensions),
         "public_page": public_page_url(settings),

@@ -195,6 +195,15 @@ mod unit {
             "http://192.168.1.20:5246/d/GenTV/wallpapers/loop.mp4");
         assert!(s.external_redirect("wallpapers", "../escape.mp4").is_none());
         assert!(s.external_redirect("etc", "passwd").is_none());
+
+        // APK download address: local by default, 302 when an external base is configured.
+        assert!(s.apk_download_base().is_none());
+        s.apk_download_base_url = "http://192.168.1.20:5246/d/GenTV/apk/".into();
+        assert_eq!(s.apk_download_base().unwrap(), "http://192.168.1.20:5246/d/GenTV/apk");
+        assert!(crate::settings::validate(&s).is_ok());
+        s.apk_download_base_url = "ftp://nope".into();
+        assert!(s.apk_download_base().is_none());
+        assert!(crate::settings::validate(&s).is_err());
     }
 
     #[test]
@@ -239,6 +248,9 @@ mod unit {
         let mut asset = String::new();
         out.by_name(crate::apk::ASSET).unwrap().read_to_string(&mut asset).unwrap();
         assert_eq!(asset, "http://192.168.1.10:18765/tv/\n");
+        let mut root_asset = String::new();
+        out.by_name(crate::apk::ASSET_ROOT).unwrap().read_to_string(&mut root_asset).unwrap();
+        assert_eq!(root_asset, "http://192.168.1.10:18765/tv/\n");
         let mut so = out.by_name("lib/arm64-v8a/libgentv.so").unwrap();
         assert_eq!(so.compression(), zip::CompressionMethod::Stored);
     }

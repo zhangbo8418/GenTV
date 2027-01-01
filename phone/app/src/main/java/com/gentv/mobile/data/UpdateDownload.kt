@@ -11,12 +11,13 @@ import java.security.MessageDigest
 object UpdateDownload {
     const val MAX_BYTES = 200L * 1024 * 1024
     /** The configured GenTV API base; empty in builds without one, which never download updates. Tests may replace it. */
-    @Volatile var apiBase: String = com.gentv.mobile.BuildConfig.API_BASE_URL
+    @Volatile var apiBase: String = FixedApi.base
 
     fun allowedUrl(url: String): Boolean = apiBase.isNotEmpty() && runCatching {
         val base = URI(apiBase)
         val uri = URI(url)
-        uri.scheme == "https" && uri.host == base.host && uri.port == base.port &&
+        // Only the same origin (and scheme) as the baked API base is trusted.
+        uri.scheme == base.scheme && uri.host == base.host && uri.port == base.port &&
             uri.rawPath.startsWith(base.rawPath) && uri.userInfo == null && uri.fragment == null &&
             uri.normalize().rawPath == uri.rawPath && !uri.rawPath.contains('%')
     }.getOrDefault(false)

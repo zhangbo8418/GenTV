@@ -18,6 +18,9 @@ pub struct Settings {
     pub official_api: String,
     /// Empty = serve from the shared folder; set = 302 redirect to this resource root (Alist / tvbox-repo style).
     pub external_resource_url: String,
+    /// Empty = serve the baked APKs from this server; set = 302 redirect downloads to
+    /// `{apk_download_base_url}/gentv-tv.apk` and `{apk_download_base_url}/gentv-phone.apk`.
+    pub apk_download_base_url: String,
     /// API base written into the generated APK; defaults to public_base_url.
     pub apk_bake_url: String,
     pub signing_cert: String,
@@ -37,6 +40,7 @@ impl Default for Settings {
             data_dir: String::new(),
             official_api: "https://api.gentv.app/tv".into(),
             external_resource_url: String::new(),
+            apk_download_base_url: String::new(),
             apk_bake_url: String::new(),
             signing_cert: String::new(),
             signing_key: String::new(),
@@ -133,6 +137,13 @@ impl Settings {
         out.push_str(name);
         Some(out)
     }
+
+    /// External APK download root (302 mode), or `None` to serve the baked APKs locally.
+    pub fn apk_download_base(&self) -> Option<String> {
+        let root = self.apk_download_base_url.trim().trim_end_matches('/');
+        if root.is_empty() || !(root.starts_with("http://") || root.starts_with("https://")) { return None; }
+        Some(root.to_string())
+    }
 }
 
 fn normalize_base(raw: &str) -> String {
@@ -157,6 +168,7 @@ pub fn validate(s: &Settings) -> Result<(), String> {
         ("apk_bake_url", &s.apk_bake_url),
         ("official_api", &s.official_api),
         ("external_resource_url", &s.external_resource_url),
+        ("apk_download_base_url", &s.apk_download_base_url),
     ] {
         let value = value.trim();
         if !value.is_empty() && !(value.starts_with("http://") || value.starts_with("https://")) {

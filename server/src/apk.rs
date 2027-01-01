@@ -11,7 +11,52 @@ use std::sync::{Arc, Mutex};
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 pub const ASSET: &str = "assets/gentv_fixed_api_url.txt";
+/// Same pinned URL written at the APK root so the Android class loader
+/// (`getResourceAsStream("gentv_fixed_api_url.txt")`) can always find it.
+pub const ASSET_ROOT: &str = "gentv_fixed_api_url.txt";
 const DEFAULT_PASS: &str = "gentv";
+
+/// Which client APK is being baked. Both share the same template -> rewrite ->
+/// sign -> verify -> install pipeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApkKind {
+    Tv,
+    Phone,
+}
+
+impl ApkKind {
+    pub const ALL: [ApkKind; 2] = [ApkKind::Tv, ApkKind::Phone];
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "tv" => Some(Self::Tv),
+            "phone" | "mobile" => Some(Self::Phone),
+            _ => None,
+        }
+    }
+    pub fn key(self) -> &'static str {
+        match self { Self::Tv => "tv", Self::Phone => "phone" }
+    }
+    pub fn label(self) -> &'static str {
+        match self { Self::Tv => "电视端 APK", Self::Phone => "手机端 APK" }
+    }
+    /// Template file inside the package `client/` directory.
+    pub fn template_name(self) -> &'static str {
+        match self { Self::Tv => "gentv-tv.apk", Self::Phone => "gentv-phone.apk" }
+    }
+    /// Baked APK stored in the writable state directory.
+    pub fn output_name(self) -> &'static str {
+        match self { Self::Tv => "gentv-tv-baked.apk", Self::Phone => "gentv-phone-baked.apk" }
+    }
+    /// Public download file name (also the path used for external 302 targets).
+    pub fn download_name(self) -> &'static str {
+        match self { Self::Tv => "gentv-tv.apk", Self::Phone => "gentv-phone.apk" }
+    }
+    pub fn marker_name(self) -> &'static str {
+        match self { Self::Tv => ".baked-api-url", Self::Phone => ".baked-api-url-phone" }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Paths {
@@ -40,12 +85,13 @@ impl Paths {
         }
     }
 
-    pub fn template(&self) -> PathBuf {
-        std::env::var("GENTV_APK_TEMPLATE").map(PathBuf::from)
-            .unwrap_or_else(|_| self.target.join("client").join("gentv-tv.apk"))
+    pub fn template(&self, kind: ApkKind) -> PathBuf {
+        let env_key = match kind { ApkKind::Tv => "GENTV_APK_TEMPLATE", ApkKind::Phone => "GENTV_PHONE_APK_TEMPLATE" };
+        std::env::var(env_key).map(PathBuf::from)
+            .unwrap_or_else(|_| self.target.join("client").join(kind.template_name()))
     }
-    pub fn output(&self) -> PathBuf { self.data.join("gentv-tv-baked.apk") }
-    pub fn marker(&self) -> PathBuf { self.data.join(".baked-api-url") }
+    pub fn output(&self, kind: ApkKind) -> PathBuf { self.data.join(kind.output_name()) }
+    pub fn marker(&self, kind: ApkKind) -> PathBuf { self.data.join(kind.marker_name()) }
     pub fn signing_dir(&self) -> PathBuf { self.data.join("signing") }
     pub fn keystore(&self, s: &Settings) -> PathBuf {
         if !s.signing_key.trim().is_empty() { return PathBuf::from(s.signing_key.trim()); }
@@ -60,8 +106,8 @@ impl Paths {
             .map(|s| s.trim().to_string()).ok().filter(|s| !s.is_empty())
             .unwrap_or_else(|| DEFAULT_PASS.to_string())
     }
-    pub fn can_bake(&self, s: &Settings) -> bool {
-        self.template().is_file() && !self.java.is_empty()
+    pub fn can_bake(&self, s: &Settings, kind: ApkKind) -> bool {
+        self.template(kind).is_file() && !self.java.is_empty()
             && (self.apksigner.is_file() || (self.signapk_jar.is_file() && self.cert(s).is_file()
                 && self.signing_dir().join("key.pk8").is_file()))
     }
@@ -89,6 +135,8 @@ fn find_java() -> String {
 #[derive(Clone, Debug, Serialize)]
 pub struct BakeStatus {
     pub running: bool,
+    /// "tv" | "phone" for the current/last job.
+    pub kind: String,
     pub url: String,
     pub phase: String,
     pub percent: i32,
@@ -103,7 +151,7 @@ pub struct BakeStatus {
 
 impl Default for BakeStatus {
     fn default() -> Self {
-        Self { running: false, url: String::new(), phase: "idle".into(), percent: 0,
+        Self { running: false, kind: String::new(), url: String::new(), phase: "idle".into(), percent: 0,
                message: "空闲".into(), error: String::new(), updated_at: 0,
                started_at: 0, finished_at: 0, elapsed_ms: 0, logs: Vec::new() }
     }
@@ -119,10 +167,17 @@ fn push_log(status: &mut BakeStatus, line: impl Into<String>) {
     }
 }
 
+struct QueuedBake {
+    paths: Paths,
+    settings: Settings,
+    url: String,
+    kind: ApkKind,
+}
+
 #[derive(Default)]
 struct BakeInner {
     status: BakeStatus,
-    pending: Option<(Paths, Settings, String)>,
+    queue: Vec<QueuedBake>,
 }
 
 #[derive(Clone, Default)]
@@ -163,35 +218,50 @@ impl BakeJob {
             s.message = message.clone();
         });
     }
-    pub fn start(&self, paths: Paths, settings: Settings, url: String) -> Result<(), String> {
+    /// Queue a bake for one APK kind. When another job is running the request is
+    /// queued (replacing any older queued request for the same kind).
+    pub fn start(&self, paths: Paths, settings: Settings, url: String, kind: ApkKind) -> Result<(), String> {
         let mut url = url.trim().to_string();
         if url.is_empty() { return Err("请先配置服务器地址".into()); }
         if !url.ends_with('/') { url.push('/'); }
-        if !paths.can_bake(&settings) { return Err("缺少 APK 模板或签名工具".into()); }
+        if !paths.can_bake(&settings, kind) {
+            return Err(format!("缺少{}模板或签名工具（{}）", kind.label(), paths.template(kind).display()));
+        }
+        let mut immediate: Option<QueuedBake> = None;
         {
             let mut guard = self.0.lock().map_err(|_| "任务状态不可用".to_string())?;
             if guard.status.running {
-                if guard.status.url == url { return Ok(()); }
-                guard.pending = Some((paths, settings, url));
-                guard.status.message = "当前任务结束后自动按最新配置重烤…".into();
+                let same_running = guard.status.kind == kind.key() && guard.status.url == url;
+                if same_running { return Ok(()); }
+                guard.queue.retain(|q| q.kind != kind);
+                guard.queue.push(QueuedBake { paths, settings, url, kind });
+                guard.status.message = format!("{}排队中，当前任务结束后自动开始…", kind.label());
                 return Ok(());
             }
-            guard.pending = None;
-            let now = chrono::Utc::now().timestamp_millis();
-            let mut status = BakeStatus { running: true, url: url.clone(), phase: "queue".into(),
-                percent: 1, message: "排队中…".into(), error: String::new(),
-                updated_at: now, started_at: now, finished_at: 0, elapsed_ms: 0, logs: Vec::new() };
-            push_log(&mut status, format!("开始生成 APK，目标地址 {url}"));
-            guard.status = status;
+            immediate = Some(QueuedBake { paths, settings, url, kind });
         }
-        self.spawn(paths, settings, url);
+        if let Some(next) = immediate {
+            self.launch(next);
+        }
         Ok(())
     }
-    fn spawn(&self, paths: Paths, settings: Settings, url: String) {
-        let job = self.clone();
+    fn launch(&self, job: QueuedBake) {
+        let now = chrono::Utc::now().timestamp_millis();
+        if let Ok(mut guard) = self.0.lock() {
+            let mut status = BakeStatus { running: true, kind: job.kind.key().to_string(),
+                url: job.url.clone(), phase: "queue".into(), percent: 1,
+                message: format!("{}排队中…", job.kind.label()), error: String::new(),
+                updated_at: now, started_at: now, finished_at: 0, elapsed_ms: 0, logs: Vec::new() };
+            push_log(&mut status, format!("开始生成{}，目标地址 {}", job.kind.label(), job.url));
+            guard.status = status;
+        }
+        self.spawn(job);
+    }
+    fn spawn(&self, job: QueuedBake) {
+        let worker = self.clone();
         std::thread::spawn(move || {
-            let result = bake_sync(&paths, &settings, &url, &job);
-            let next = if let Ok(mut guard) = job.0.lock() {
+            let result = bake_sync(&job.paths, &job.settings, &job.url, job.kind, &worker);
+            let next = if let Ok(mut guard) = worker.0.lock() {
                 let now = chrono::Utc::now().timestamp_millis();
                 guard.status.running = false;
                 guard.status.finished_at = now;
@@ -201,7 +271,7 @@ impl BakeJob {
                         guard.status.phase = "done".into();
                         guard.status.percent = 100;
                         let elapsed = (now - guard.status.started_at).max(0);
-                        guard.status.message = "生成完成".into();
+                        guard.status.message = format!("{}生成完成", job.kind.label());
                         guard.status.error.clear();
                         push_log(&mut guard.status, format!("生成完成，用时 {:.1}s", elapsed as f64 / 1000.0));
                     }
@@ -212,36 +282,37 @@ impl BakeJob {
                         push_log(&mut guard.status, format!("失败：{e}"));
                     }
                 }
-                guard.pending.take()
+                if guard.queue.is_empty() { None } else { Some(guard.queue.remove(0)) }
             } else { None };
             let _ = result;
-            if let Some((p, s, u)) = next {
-                let _ = job.start(p, s, u);
+            if let Some(next) = next {
+                worker.launch(next);
             }
         });
     }
 }
 
-pub fn bake_sync(paths: &Paths, settings: &Settings, url: &str, job: &BakeJob) -> Result<(), String> {
-    let template = paths.template();
-    let output = paths.output();
-    job.stage("prepare", 3, format!("检查 APK 模板：{}", template.display()));
-    if !template.is_file() { return Err(format!("缺少 APK 模板：{}", template.display())); }
+pub fn bake_sync(paths: &Paths, settings: &Settings, url: &str, kind: ApkKind, job: &BakeJob) -> Result<(), String> {
+    let template = paths.template(kind);
+    let output = paths.output(kind);
+    let label = kind.label();
+    job.stage("prepare", 3, format!("检查{label}模板：{}", template.display()));
+    if !template.is_file() { return Err(format!("缺少{label}模板：{}", template.display())); }
     std::fs::create_dir_all(&paths.tmp).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&paths.data).map_err(|e| e.to_string())?;
-    let work = paths.tmp.join("gentv-apk-bake");
+    let work = paths.tmp.join(format!("gentv-apk-bake-{}", kind.key()));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
 
     let tpl_size = std::fs::metadata(&template).map(|m| m.len()).unwrap_or(0);
-    job.stage("rewrite", 6, format!("读取模板（{} KB），准备写入服务器地址", (tpl_size + 1023) / 1024));
+    job.stage("rewrite", 6, format!("读取{label}模板（{} KB），准备写入服务器地址", (tpl_size + 1023) / 1024));
 
     let unsigned = work.join("unsigned.apk");
     rewrite_apk_progress(&template, &unsigned, &(url.to_string() + "\n"), |done, total| {
         let pct = 8 + ((done * 40) / total.max(1)) as i32;
         job.progress(pct, format!("写入服务器地址… 条目 {done}/{total}"));
     }).map_err(|e| format!("改写 APK 失败：{e}"))?;
-    job.stage("rewrite", 50, format!("服务器地址已写入：{url}"));
+    job.stage("rewrite", 50, format!("服务器地址已写入{label}：{url}"));
 
     job.stage("keystore", 54, "准备签名密钥与工具");
     if !paths.keystore(settings).is_file() && paths.apksigner.is_file() {
@@ -257,13 +328,13 @@ pub fn bake_sync(paths: &Paths, settings: &Settings, url: &str, job: &BakeJob) -
     verify_apk(paths, &signed)?;
     let size = std::fs::metadata(&signed).map(|m| m.len()).unwrap_or(0);
     if size == 0 { return Err("签名后的 APK 为空".into()); }
-    job.stage("verify", 94, format!("校验通过，APK 大小 {} KB", (size + 1023) / 1024));
+    job.stage("verify", 94, format!("校验通过，{label}大小 {} KB", (size + 1023) / 1024));
 
-    job.stage("install", 96, "写入成品并更新下载页…");
+    job.stage("install", 96, format!("写入{label}成品并更新下载页…"));
     std::fs::rename(&signed, &output)
         .or_else(|_| std::fs::copy(&signed, &output).map(|_| ()))
         .map_err(|e| format!("保存 APK 失败：{e}"))?;
-    atomic_write(&paths.marker(), url.as_bytes(), 0o644).map_err(|e| e.to_string())?;
+    atomic_write(&paths.marker(kind), url.as_bytes(), 0o644).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_dir_all(&work);
     Ok(())
 }
@@ -275,6 +346,8 @@ pub fn rewrite_apk(src: &Path, dst: &Path, content: &str) -> std::io::Result<()>
 
 /// Same as [`rewrite_apk`] but reports `(processed_entries, total_entries)` so the
 /// admin console can show a live progress bar while the zip is rewritten.
+/// The pinned URL is written both to `assets/gentv_fixed_api_url.txt` and to the
+/// APK root `gentv_fixed_api_url.txt` (the name Android's class loader resolves).
 pub fn rewrite_apk_progress(
     src: &Path, dst: &Path, content: &str, mut on_progress: impl FnMut(usize, usize),
 ) -> std::io::Result<()> {
@@ -282,6 +355,9 @@ pub fn rewrite_apk_progress(
     let total = zin.len();
     let mut zout = ZipWriter::new(std::fs::File::create(dst)?);
     let mut found = false;
+    let mut found_root = false;
+    let asset_opts: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default()
+        .compression_method(CompressionMethod::Deflated);
     for i in 0..total {
         let mut entry = zin.by_index(i)?;
         let name = entry.name().to_string();
@@ -293,12 +369,10 @@ pub fn rewrite_apk_progress(
             .compression_method(method)
             .unix_permissions(entry.unix_mode().unwrap_or(0o644));
         if let Some(mtime) = entry.last_modified() { opts = opts.last_modified_time(mtime); }
-        if name == ASSET {
-            let asset_opts: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default()
-                .compression_method(CompressionMethod::Deflated);
+        if name == ASSET || name == ASSET_ROOT {
+            if name == ASSET { found = true; } else { found_root = true; }
             zout.start_file(name, asset_opts)?;
             zout.write_all(content.as_bytes())?;
-            found = true;
         } else {
             zout.start_file(name, opts)?;
             std::io::copy(&mut entry, &mut zout)?;
@@ -306,9 +380,11 @@ pub fn rewrite_apk_progress(
         if i % 8 == 0 || i + 1 == total { on_progress(i + 1, total); }
     }
     if !found {
-        let asset_opts: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default()
-            .compression_method(CompressionMethod::Deflated);
         zout.start_file(ASSET, asset_opts)?;
+        zout.write_all(content.as_bytes())?;
+    }
+    if !found_root {
+        zout.start_file(ASSET_ROOT, asset_opts)?;
         zout.write_all(content.as_bytes())?;
     }
     zout.finish()?;
@@ -428,21 +504,33 @@ pub fn cert_fingerprint(cert: &Path) -> Result<String, String> {
     Ok(hex)
 }
 
-pub fn baked_info(paths: &Paths) -> (bool, u64, String) {
-    match std::fs::metadata(paths.output()) {
+pub fn baked_info(paths: &Paths, kind: ApkKind) -> (bool, u64, String) {
+    match std::fs::metadata(paths.output(kind)) {
         Ok(m) if m.is_file() && m.len() > 0 => {
-            let url = std::fs::read_to_string(paths.marker()).unwrap_or_default().trim().to_string();
+            let url = std::fs::read_to_string(paths.marker(kind)).unwrap_or_default().trim().to_string();
             (true, m.len(), url)
         }
         _ => (false, 0, String::new()),
     }
 }
 
-/// Silent startup bake so the downloadable APK matches the saved server address.
+/// Timestamp (ms) of the baked APK for `kind`, or 0 when absent.
+pub fn baked_updated_at(paths: &Paths, kind: ApkKind) -> i64 {
+    std::fs::metadata(paths.output(kind)).ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Silent startup bake so the downloadable APKs match the saved server address.
 pub fn bake_if_configured(paths: &Paths, settings: &Settings, job: &BakeJob) {
-    if !paths.can_bake(settings) || !paths.keystore(settings).is_file() { return; }
+    if !paths.keystore(settings).is_file() { return; }
     let url = settings.api_base();
-    let (ready, _, prev) = baked_info(paths);
-    if ready && prev == url { return; }
-    let _ = job.start(paths.clone(), settings.clone(), url);
+    for kind in ApkKind::ALL {
+        if !paths.can_bake(settings, kind) { continue; }
+        let (ready, _, prev) = baked_info(paths, kind);
+        if ready && prev == url { continue; }
+        let _ = job.start(paths.clone(), settings.clone(), url.clone(), kind);
+    }
 }

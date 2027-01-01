@@ -65,7 +65,7 @@ jobs:
           if-no-files-found: error
 
   rust-server:
-    needs: tv
+    needs: [tv, phone]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -92,9 +92,14 @@ jobs:
         with:
           name: gentv-tv-debug
           path: server/pkg/client
-      - name: Prepare APK template and apksigner
+      - uses: actions/download-artifact@v4
+        with:
+          name: gentv-phone-debug
+          path: server/pkg/phone-client
+      - name: Prepare APK templates and apksigner
         run: |
           mv server/pkg/client/app-debug.apk server/pkg/client/gentv-tv.apk
+          mv server/pkg/phone-client/app-debug.apk server/pkg/client/gentv-phone.apk
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           SIGNER="$(find "$SDK/build-tools" -name apksigner.jar | sort | tail -n 1)"
           test -n "$SIGNER"
@@ -111,7 +116,9 @@ jobs:
         run: |
           python3 server/tools/build_spk.py \
             --binary out/${{ matrix.arch }}/gentv-server \
-            --apk server/pkg/client/gentv-tv.apk --apktool server/pkg/apktool \
+            --apk server/pkg/client/gentv-tv.apk \
+            --phone-apk server/pkg/client/gentv-phone.apk \
+            --apktool server/pkg/apktool \
             --ui-dir out/${{ matrix.arch }}/ui --jre-dir out/${{ matrix.arch }}/jre \
             --arch ${{ matrix.arch }} --out out/GenTVServer-3.7.39-synology-${{ matrix.arch }}.spk
           cp out/${{ matrix.arch }}/gentv-server out/gentv-server-${{ matrix.arch }}

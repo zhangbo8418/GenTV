@@ -1,5 +1,6 @@
 use crate::admin::{count_files, public_page_url};
-use crate::apk::{self, Paths};
+use crate::apk::{self, ApkKind, Paths};
+use crate::settings::Settings;
 use crate::state::AppState;
 use crate::util::{empty, response};
 use axum::body::Body;
@@ -23,7 +24,7 @@ const ASSETS: &[(&str, &[u8], &str)] = &[
 ];
 
 /// Public, unauthenticated endpoints: the static download page and the baked
-/// TV APK. Everything admin-related stays behind `/api/admin/*` and the DSM CGI.
+/// TV / phone APKs. Everything admin-related stays behind `/api/admin/*` and the DSM CGI.
 pub fn handle(st: &AppState, method: &Method, path: &str) -> Option<Response<Body>> {
     if method != Method::GET && method != Method::HEAD { return None; }
     if let Some(name) = path.strip_prefix("/assets/") {
@@ -37,7 +38,8 @@ pub fn handle(st: &AppState, method: &Method, path: &str) -> Option<Response<Bod
         "/" | "/download" | "/download/" | "/download/index.html" => Some(html_page(method)),
         "/favicon.ico" => Some(empty(StatusCode::NO_CONTENT)),
         "/api/public/info" => Some(json_response(StatusCode::OK, &info(st), method)),
-        "/download/gentv-tv.apk" => Some(apk_download(st, method)),
+        "/download/gentv-tv.apk" | "/download/gentv.apk" => Some(apk_download(st, ApkKind::Tv, method)),
+        "/download/gentv-phone.apk" | "/download/gentv-mobile.apk" => Some(apk_download(st, ApkKind::Phone, method)),
         _ => None,
     }
 }
@@ -63,36 +65,85 @@ fn sized_response(
     out
 }
 
-fn apk_download(st: &AppState, method: &Method) -> Response<Body> {
+/// Local APK lookup: the server-baked APK first, then a manually placed file in
+/// the shared folder's `releases/` directory (`gentv-tv.apk` / `gentv-phone.apk`).
+fn local_apk_file(st: &AppState, settings: &Settings, paths: &Paths, kind: ApkKind) -> Option<(PathBuf, bool)> {
+    let baked = paths.output(kind);
+    if baked.is_file() { return Some((baked, true)); }
+    let releases = if settings.data_dir.trim().is_empty() {
+        st.cfg.releases_dir()
+    } else {
+        PathBuf::from(settings.data_dir.trim()).join("releases")
+    };
+    let shared = releases.join(kind.download_name());
+    if shared.is_file() { return Some((shared, false)); }
+    None
+}
+fn apk_download(st: &AppState, kind: ApkKind, method: &Method) -> Response<Body> {
+    let settings = st.settings.read().map(|s| s.clone()).unwrap_or_default();
+    // External 302 mode (same idea as the resource address): redirect to the configured host.
+    if let Some(base) = settings.apk_download_base() {
+        let location = format!("{base}/{}", kind.download_name());
+        let mut out = empty(StatusCode::FOUND);
+        out.headers_mut().insert(header::LOCATION,
+            HeaderValue::from_str(&location).unwrap_or(HeaderValue::from_static("")));
+        out.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return out;
+    }
     let paths = Paths::from_cfg(&st.cfg);
-    let Ok(bytes) = std::fs::read(paths.output()) else { return empty(StatusCode::NOT_FOUND); };
+    let Some((file, _)) = local_apk_file(st, &settings, &paths, kind) else {
+        return empty(StatusCode::NOT_FOUND);
+    };
+    let Ok(bytes) = std::fs::read(&file) else { return empty(StatusCode::NOT_FOUND); };
     let len = bytes.len();
     let mut out = response(StatusCode::OK,
         if *method == Method::HEAD { Vec::new() } else { bytes },
         "application/vnd.android.package-archive", "no-store");
+    let disposition = format!("attachment; filename=\"{}\"", kind.download_name());
     out.headers_mut().insert(header::CONTENT_DISPOSITION,
-        HeaderValue::from_static("attachment; filename=\"GenTV-tv.apk\""));
+        HeaderValue::from_str(&disposition).unwrap_or(HeaderValue::from_static("attachment")));
     out.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from_str(&len.to_string()).unwrap());
     out
+}
+
+fn apk_state(st: &AppState, settings: &Settings, paths: &Paths, kind: ApkKind) -> Value {
+    let (baked_ready, baked_size, baked_url) = apk::baked_info(paths, kind);
+    let mut ready = baked_ready;
+    let mut size = baked_size;
+    let mut updated_at = apk::baked_updated_at(paths, kind);
+    if !ready {
+        if let Some((file, false)) = local_apk_file(st, settings, paths, kind) {
+            ready = true;
+            size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+            updated_at = std::fs::metadata(&file).ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+        }
+    }
+    json!({
+        "kind": kind.key(),
+        "label": kind.label(),
+        "ready": ready,
+        "size": size,
+        "baked_url": if ready { baked_url } else { String::new() },
+        "updated_at": updated_at,
+        "download_url": format!("/download/{}", kind.download_name()),
+    })
 }
 
 fn info(st: &AppState) -> Value {
     let settings = st.settings.read().map(|s| s.clone()).unwrap_or_default();
     let paths = Paths::from_cfg(&st.cfg);
-    let (ready, size, baked_url) = apk::baked_info(&paths);
-    let updated_at = std::fs::metadata(paths.output()).ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
+    let external = settings.apk_download_base();
 
-    let shared = if !settings.data_dir.trim().is_empty() {
-        Some(PathBuf::from(settings.data_dir.trim()))
+    let (media_dir, ext_dir) = if !settings.data_dir.trim().is_empty() {
+        let root = PathBuf::from(settings.data_dir.trim());
+        (root.join("wallpapers"), root.join("extensions"))
     } else {
-        st.cfg.shared_root.clone()
+        (st.cfg.media.clone(), st.cfg.extensions.clone())
     };
-    let media_dir = shared.as_ref().map(|d| d.join("wallpapers")).unwrap_or_else(|| st.cfg.media.clone());
-    let ext_dir = shared.as_ref().map(|d| d.join("extensions")).unwrap_or_else(|| st.cfg.extensions.clone());
 
     json!({
         "ok": true,
@@ -100,11 +151,10 @@ fn info(st: &AppState) -> Value {
         "version": env!("CARGO_PKG_VERSION"),
         "api_base": settings.public_base_url(),
         "apk": {
-            "ready": ready,
-            "size": size,
-            "baked_url": baked_url,
-            "updated_at": updated_at,
-            "download_url": "/download/gentv-tv.apk",
+            "tv": apk_state(st, &settings, &paths, ApkKind::Tv),
+            "phone": apk_state(st, &settings, &paths, ApkKind::Phone),
+            "download_mode": if external.is_some() { "302" } else { "local" },
+            "download_base": external.unwrap_or_default(),
         },
         "resources": {
             "wallpapers": count_files(&media_dir),

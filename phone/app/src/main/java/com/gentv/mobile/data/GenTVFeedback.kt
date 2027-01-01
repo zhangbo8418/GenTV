@@ -104,7 +104,8 @@ class GenTVFeedback(
     }
 
     companion object {
-        const val ENDPOINT = com.gentv.mobile.BuildConfig.FEEDBACK_API // Configure the GenTV feedback service before release.
+        /** Empty when no API base is configured; otherwise the baked server's feedback endpoint. */
+        val ENDPOINT: String get() = if (FixedApi.base.isEmpty()) "" else FixedApi.base + "feedback"
 
         /** GenTV application name included in feedback requests. */
         const val APP_NAME = "GenTV"

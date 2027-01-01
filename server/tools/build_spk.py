@@ -97,6 +97,15 @@ def build(args):
             raise SystemExit(f'APK template not found: {apk}')
         shutil.copy2(apk, pkg_root / 'client' / 'gentv-tv.apk')
 
+        # Phone companion APK template (optional for local builds, required by CI).
+        phone_apk = args.phone_apk or (ROOT / 'pkg' / 'client' / 'gentv-phone.apk')
+        if phone_apk.is_file():
+            shutil.copy2(phone_apk, pkg_root / 'client' / 'gentv-phone.apk')
+        elif args.phone_apk:
+            raise SystemExit(f'phone APK template not found: {phone_apk}')
+        else:
+            print(f'warning: phone APK template missing ({phone_apk}); phone bake will be unavailable')
+
         apktool = args.apktool or (ROOT / 'pkg' / 'apktool')
         if apktool.is_dir():
             shutil.copytree(apktool, pkg_root / 'apktool', symlinks=False)
@@ -191,6 +200,7 @@ if __name__ == '__main__':
     p.add_argument('--version', default=VERSION)
     p.add_argument('--icon', type=Path)
     p.add_argument('--apk', type=Path)
+    p.add_argument('--phone-apk', type=Path, help='phone companion APK template (client/gentv-phone.apk)')
     p.add_argument('--apktool', type=Path)
     p.add_argument('--jre-dir', type=Path, help='bundled Linux JRE directory (bin/java) for APK signing')
     p.add_argument('--ui-dir', type=Path,
