@@ -9,11 +9,13 @@
     var cfg = {};
     var progressTimer = null;
     var progressBusy = false;
+    var pollBackoff = 1;
     var toastTimer = null;
     // DSM CGI authenticates every request (popen authenticate.cgi), so progress
-    // polling must be gentle: one combined request, slow interval, and paused
-    // whenever the page is hidden or closed. Jobs always run in the server backend.
-    var POLL_INTERVAL = 5000;
+    // polling must be gentle: one combined request only while a job is running,
+    // 30s apart (with exponential backoff on errors), and paused whenever the
+    // page is hidden or closed. Jobs always run in the server backend.
+    var POLL_INTERVAL = 30000;
 
     function $(id) { return document.getElementById(id); }
 
@@ -193,7 +195,8 @@
     function scheduleProgress(running) {
         stopProgress();
         if (!running || document.hidden) return;
-        progressTimer = setTimeout(pollProgress, POLL_INTERVAL);
+        if (!progressBusy) pollBackoff = 1;
+        progressTimer = setTimeout(pollProgress, POLL_INTERVAL * pollBackoff);
     }
 
     function pollProgress() {
@@ -202,13 +205,15 @@
         // One CGI request for both sync and bake progress; no directory scans.
         api('/api/admin/progress').then(function (r) { return r.json(); }).then(function (d) {
             if (!d.ok) return;
+            pollBackoff = 1;
             updateSync(d.sync, true);
             updateBake(d.bake, true);
             scheduleProgress((d.sync && d.sync.running) || (d.bake && d.bake.running));
         }).catch(function () {
-            // A failed poll backs off rather than pounding DSM's CGI.
+            // A failed poll backs off (30s -> 60s -> 120s) instead of pounding DSM's CGI.
             stopProgress();
-            progressTimer = setTimeout(pollProgress, POLL_INTERVAL * 2);
+            pollBackoff = Math.min(pollBackoff * 2, 4);
+            progressTimer = setTimeout(pollProgress, POLL_INTERVAL * pollBackoff);
         }).then(function () { progressBusy = false; });
     }
 
