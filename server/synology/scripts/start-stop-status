@@ -14,16 +14,9 @@ BIN="${TARGET}/bin/gentv-server"
 PID_FILE="${PACKAGE_VAR}/gentv-server.pid"
 LOG_FILE="${PACKAGE_VAR}/gentv-server.log"
 SETTINGS="${PACKAGE_VAR}/settings.json"
-ENV_FILE="${PACKAGE_ETC}/GenTVServer.env"
 
 ensure_dirs() {
   mkdir -p "${PACKAGE_VAR}" "${PACKAGE_VAR}/backups" "${PACKAGE_TMP}" "${PACKAGE_ETC}"
-}
-
-load_env() {
-  if [ -f "${ENV_FILE}" ]; then
-    . "${ENV_FILE}"
-  fi
 }
 
 json_field() {
@@ -42,7 +35,6 @@ is_running() {
 
 do_start() {
   ensure_dirs
-  load_env
   if is_running; then
     echo "${PACKAGE} already running"
     exit 0
@@ -83,7 +75,8 @@ do_start() {
     ln -sf "${PACKAGE_VAR}/ui-port.txt" "${TARGET}/ui/port.txt" 2>/dev/null || true
   fi
 
-  # JRE / tool paths for apksigner; settings.json remains the config source of truth.
+  # JRE / tool paths for apksigner are exported only for this service process;
+  # no .env file is written into ${PACKAGE_ETC} (DSM UI reads that directory).
   export GENTV_PORT="${PORT}"
   export GENTV_DATA_DIR="${DATA_DIR}"
   export GENTV_SETTINGS_FILE="${SETTINGS}"

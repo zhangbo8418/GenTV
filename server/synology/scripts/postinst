@@ -90,23 +90,16 @@ if [ -d "${TARGET}/ui" ]; then
   ln -sf "${PACKAGE_VAR}/ui-port.txt" "${TARGET}/ui/port.txt"
 fi
 
-# JRE / tool paths still need runtime environment variables for apksigner and Java.
-# Runtime settings themselves live in ${SETTINGS} (settings.json).
-{
-  echo "GENTV_SETTINGS_FILE=${SETTINGS}"
-  echo "GENTV_DATA_DIR=${DATA_DIR}"
-  echo "GENTV_PORT=${PORT}"
-  echo "GENTV_TARGET_DIR=${TARGET}"
-  if [ -x "${TARGET}/jre/bin/java" ]; then
-    echo "JAVA_HOME=${TARGET}/jre"
-  fi
-} > "${PACKAGE_ETC}/GenTVServer.env"
-chmod 644 "${PACKAGE_ETC}/GenTVServer.env"
+# Do not write environment-variable files into ${PACKAGE_ETC}: DSM's own UI
+# reads that directory, and touching it makes the DSM interface abnormal.
+# JRE / tool paths are exported only inside the service process by
+# start-stop-status; runtime settings live in ${SETTINGS} (settings.json).
+rm -f "${PACKAGE_ETC}/GenTVServer.env" 2>/dev/null || true
 
-# DSM runs install scripts as root; hand the writable directories to the
-# package user so the service and the admin UI can persist settings/resources.
+# DSM runs install scripts as root; hand our own writable directories (not
+# ${PACKAGE_ETC}, which DSM manages) to the package user.
 if id "${PKG_USER}" >/dev/null 2>&1; then
-  chown -R "${PKG_USER}:${PKG_GROUP}" "${PACKAGE_VAR}" "${PACKAGE_TMP}" "${PACKAGE_ETC}" 2>/dev/null || true
+  chown -R "${PKG_USER}:${PKG_GROUP}" "${PACKAGE_VAR}" "${PACKAGE_TMP}" 2>/dev/null || true
   if [ "${DATA_DIR}" != "${SHARE_DIR}" ] && [ "${DATA_DIR}" != "$(readlink -f "${SHARE_DIR}" 2>/dev/null || true)" ]; then
     chown -R "${PKG_USER}:${PKG_GROUP}" "${DATA_DIR}" 2>/dev/null || true
   fi

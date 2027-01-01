@@ -22,7 +22,10 @@ if [ -d "${TARGET}/ui" ]; then
   rm -f "${TARGET}/ui/port.txt" 2>/dev/null || true
   ln -sf "${PACKAGE_VAR}/ui-port.txt" "${TARGET}/ui/port.txt" 2>/dev/null || true
 fi
+# Clean up legacy env file that could disturb DSM's package UI.
+rm -f "${PACKAGE_ETC}/GenTVServer.env" 2>/dev/null || true
+
 if id "${PKG_USER}" >/dev/null 2>&1; then
-  chown -R "${PKG_USER}:${PKG_GROUP}" "${PACKAGE_VAR}" "${PACKAGE_TMP}" "${PACKAGE_ETC}" 2>/dev/null || true
+  chown -R "${PKG_USER}:${PKG_GROUP}" "${PACKAGE_VAR}" "${PACKAGE_TMP}" 2>/dev/null || true
 fi
 exit 0
