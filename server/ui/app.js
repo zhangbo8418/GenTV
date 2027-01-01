@@ -316,5 +316,15 @@
         b.addEventListener('click', function () { switchTab(b.dataset.tab); });
     });
 
+    // The page is wrapped in an IIFE, so inline onclick handlers in index.html
+    // (保存配置 / 立即同步官方资源 / 生成签名 / 生成 APK / 测试连通性) need the
+    // functions exposed on window explicitly.
+    window.switchTab = switchTab;
+    window.saveConfig = saveConfig;
+    window.startSync = startSync;
+    window.testExternal = testExternal;
+    window.generateSigning = generateSigning;
+    window.bakeApk = bakeApk;
+
     load();
 })();
