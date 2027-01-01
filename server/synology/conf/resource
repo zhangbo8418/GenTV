@@ -2,5 +2,15 @@
     "systemd-unit": {},
     "port-config": {
         "protocol-file": "conf/GenTVServer.sc"
+    },
+    "data-share": {
+        "shares": [
+            {
+                "name": "GenTV",
+                "permission": {
+                    "rw": ["GENTVSRV"]
+                }
+            }
+        ]
     }
 }

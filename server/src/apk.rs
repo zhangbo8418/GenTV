@@ -71,7 +71,12 @@ fn find_java() -> String {
         let p = Path::new(&home).join("bin").join("java");
         if p.is_file() { return p.to_string_lossy().to_string(); }
     }
+    let bundled = std::env::var("GENTV_TARGET_DIR").map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+        .join("jre").join("bin").join("java");
+    if bundled.is_file() { return bundled.to_string_lossy().to_string(); }
     for cand in [
+        "/var/packages/GenTVServer/target/jre/bin/java",
         "/var/packages/KOTV/target/runtime/jre/bin/java",
         "/usr/bin/java", "/usr/local/bin/java", "/opt/java/openjdk/bin/java",
     ] {

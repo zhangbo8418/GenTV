@@ -1,39 +1,60 @@
 #!/bin/sh
+# GenTVServer DSM 7 install hook.
 set -eu
+
 PACKAGE="GenTVServer"
+PKG_USER="GENTVSRV"
+PKG_GROUP="GENTVSRV"
 PACKAGE_DIR="/var/packages/${PACKAGE}"
 TARGET="${PACKAGE_DIR}/target"
 PACKAGE_VAR="${PACKAGE_DIR}/var"
+PACKAGE_TMP="${PACKAGE_DIR}/tmp"
 PACKAGE_ETC="${PACKAGE_DIR}/etc"
 SETTINGS="${PACKAGE_VAR}/settings.json"
 
-mkdir -p "${PACKAGE_VAR}/backups" "${PACKAGE_DIR}/tmp" "${PACKAGE_ETC}"
-chmod 755 "${TARGET}/bin/gentv-server"
+mkdir -p "${PACKAGE_VAR}/backups" "${PACKAGE_TMP}" "${PACKAGE_ETC}"
+
+# Service binaries and DSM webman assets must be readable/executable by both
+# the package user and the webman user (CGI runs as http).
+chmod 755 "${TARGET}/bin/gentv-server" 2>/dev/null || true
+if [ -d "${TARGET}/jre/bin" ]; then
+  chmod 755 "${TARGET}/jre/bin/"* 2>/dev/null || true
+fi
+if [ -d "${TARGET}/ui" ]; then
+  chmod -R a+rX "${TARGET}/ui" 2>/dev/null || true
+  chmod 755 "${TARGET}/ui"/*.cgi 2>/dev/null || true
+fi
 
 PORT="${wizard_port:-18765}"
+case "${PORT}" in ''|*[!0-9]*) PORT=18765 ;; esac
 PROTOCOL="${wizard_protocol:-http}"
-HOST="${wizard_host:-127.0.0.1}"
+HOST="${wizard_host:-}"
+if [ -z "${HOST}" ]; then
+  HOST="$(hostname -i 2>/dev/null | awk '{print $1}' || true)"
+  HOST="${HOST:-127.0.0.1}"
+fi
 PUBLIC_URL="${wizard_public_base_url:-${PROTOCOL}://${HOST}:${PORT}/tv/}"
 OFFICIAL_API="${wizard_official_api:-https://api.gentv.app/tv}"
 EXTERNAL_URL="${wizard_external_resource_url:-}"
 DATA_DIR="${wizard_data_dir:-/volume1/GenTV}"
-
-# Default port for the DSM CGI proxy (webman user); start-stop-status refreshes it.
-printf '%s\n' "${PORT}" > "${PACKAGE_VAR}/ui-port.txt"
-chmod 644 "${PACKAGE_VAR}/ui-port.txt"
-if [ -d "${TARGET}/ui" ]; then
-  chmod 755 "${TARGET}/ui" 2>/dev/null || true
-  chmod 755 "${TARGET}/ui"/*.cgi 2>/dev/null || true
-  chmod 644 "${TARGET}/ui"/*.html "${TARGET}/ui"/*.js "${TARGET}/ui"/*.css "${TARGET}/ui"/*.txt 2>/dev/null || true
+# DSM creates the declared shared folder "GenTV" (conf/resource data-share) and
+# exposes it through /var/packages/GenTVServer/shares/GenTV, possibly on another
+# volume. Resolve that symlink when the default path was chosen.
+SHARE_LINK="${PACKAGE_DIR}/shares/GenTV"
+if [ "${DATA_DIR}" = "/volume1/GenTV" ] && [ -e "${SHARE_LINK}" ]; then
+  RESOLVED="$(readlink -f "${SHARE_LINK}" 2>/dev/null || true)"
+  [ -n "${RESOLVED}" ] && DATA_DIR="${RESOLVED}"
 fi
-
-# Prepare the shared resource directory; fall back to the package var directory
-# if the chosen volume does not exist or is not writable.
-if ! mkdir -p "${DATA_DIR}/wallpapers" "${DATA_DIR}/extensions" "${DATA_DIR}/releases" \
-    "${DATA_DIR}/app-icons" "${DATA_DIR}/state" 2>/dev/null; then
-  DATA_DIR="${PACKAGE_VAR}/shared"
-  mkdir -p "${DATA_DIR}/wallpapers" "${DATA_DIR}/extensions" "${DATA_DIR}/releases" \
-    "${DATA_DIR}/app-icons" "${DATA_DIR}/state"
+# For a custom path outside the declared share, create it here; the default
+# shared folder is created by DSM's data-share worker (creating it manually
+# would race with share registration).
+if [ "${DATA_DIR}" != "/volume1/GenTV" ]; then
+  if ! mkdir -p "${DATA_DIR}/wallpapers" "${DATA_DIR}/extensions" "${DATA_DIR}/releases" \
+      "${DATA_DIR}/app-icons" "${DATA_DIR}/state" 2>/dev/null; then
+    DATA_DIR="${PACKAGE_VAR}/shared"
+    mkdir -p "${DATA_DIR}/wallpapers" "${DATA_DIR}/extensions" "${DATA_DIR}/releases" \
+      "${DATA_DIR}/app-icons" "${DATA_DIR}/state"
+  fi
 fi
 
 # Persist wizard values as the initial admin settings; upgrades keep existing settings.json.
@@ -50,13 +71,34 @@ if [ ! -f "${SETTINGS}" ]; then
   "apk_bake_url": ""
 }
 EOF
-  chmod 600 "${SETTINGS}"
+fi
+chmod 600 "${SETTINGS}"
+
+# Port file consumed by the DSM CGI proxy. Expose it next to proxy.cgi through a
+# symlink so the CGI always sees the current port even after admin changes it.
+printf '%s\n' "${PORT}" > "${PACKAGE_VAR}/ui-port.txt"
+chmod 644 "${PACKAGE_VAR}/ui-port.txt"
+if [ -d "${TARGET}/ui" ]; then
+  rm -f "${TARGET}/ui/port.txt"
+  ln -sf "${PACKAGE_VAR}/ui-port.txt" "${TARGET}/ui/port.txt"
 fi
 
 {
   echo "GENTV_SETTINGS_FILE=${SETTINGS}"
   echo "GENTV_DATA_DIR=${DATA_DIR}"
   echo "GENTV_PORT=${PORT}"
+  if [ -x "${TARGET}/jre/bin/java" ]; then
+    echo "JAVA_HOME=${TARGET}/jre"
+  fi
 } > "${PACKAGE_ETC}/GenTVServer.env"
-chmod 600 "${PACKAGE_ETC}/GenTVServer.env"
+chmod 644 "${PACKAGE_ETC}/GenTVServer.env"
+
+# DSM runs install scripts as root; hand the writable directories to the
+# package user so the service and the admin UI can persist settings/resources.
+if id "${PKG_USER}" >/dev/null 2>&1; then
+  chown -R "${PKG_USER}:${PKG_GROUP}" "${PACKAGE_VAR}" "${PACKAGE_TMP}" "${PACKAGE_ETC}" 2>/dev/null || true
+  if [ "${DATA_DIR}" != "/volume1/GenTV" ] && [ "${DATA_DIR}" != "$(readlink -f "${SHARE_LINK}" 2>/dev/null || true)" ]; then
+    chown -R "${PKG_USER}:${PKG_GROUP}" "${DATA_DIR}" 2>/dev/null || true
+  fi
+fi
 exit 0

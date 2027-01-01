@@ -1,9 +1,28 @@
 #!/bin/sh
+# GenTVServer DSM 7 upgrade hook: refresh permissions while keeping settings.json.
 set -eu
+
 PACKAGE="GenTVServer"
+PKG_USER="GENTVSRV"
+PKG_GROUP="GENTVSRV"
 PACKAGE_DIR="/var/packages/${PACKAGE}"
 TARGET="${PACKAGE_DIR}/target"
 PACKAGE_VAR="${PACKAGE_DIR}/var"
-mkdir -p "${PACKAGE_VAR}/backups" "${PACKAGE_DIR}/etc"
-chmod 755 "${TARGET}/bin/gentv-server"
+PACKAGE_TMP="${PACKAGE_DIR}/tmp"
+PACKAGE_ETC="${PACKAGE_DIR}/etc"
+
+mkdir -p "${PACKAGE_VAR}/backups" "${PACKAGE_TMP}" "${PACKAGE_ETC}"
+chmod 755 "${TARGET}/bin/gentv-server" 2>/dev/null || true
+if [ -d "${TARGET}/jre/bin" ]; then
+  chmod 755 "${TARGET}/jre/bin/"* 2>/dev/null || true
+fi
+if [ -d "${TARGET}/ui" ]; then
+  chmod -R a+rX "${TARGET}/ui" 2>/dev/null || true
+  chmod 755 "${TARGET}/ui"/*.cgi 2>/dev/null || true
+  rm -f "${TARGET}/ui/port.txt" 2>/dev/null || true
+  ln -sf "${PACKAGE_VAR}/ui-port.txt" "${TARGET}/ui/port.txt" 2>/dev/null || true
+fi
+if id "${PKG_USER}" >/dev/null 2>&1; then
+  chown -R "${PKG_USER}:${PKG_GROUP}" "${PACKAGE_VAR}" "${PACKAGE_TMP}" "${PACKAGE_ETC}" 2>/dev/null || true
+fi
 exit 0

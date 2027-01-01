@@ -53,15 +53,24 @@ do_start() {
   PORT="${PORT:-${GENTV_PORT:-18765}}"
   DATA_DIR="$(json_field data_dir)"
   DATA_DIR="${DATA_DIR:-${GENTV_DATA_DIR:-/volume1/GenTV}}"
-  mkdir -p "${DATA_DIR}/wallpapers" "${DATA_DIR}/extensions" "${DATA_DIR}/releases" \
-    "${DATA_DIR}/app-icons" "${DATA_DIR}/state"
+  SHARE_LINK="${PACKAGE_DIR}/shares/GenTV"
+  if [ "${DATA_DIR}" = "/volume1/GenTV" ] && [ -e "${SHARE_LINK}" ]; then
+    RESOLVED="$(readlink -f "${SHARE_LINK}" 2>/dev/null || true)"
+    [ -n "${RESOLVED}" ] && DATA_DIR="${RESOLVED}"
+  fi
+  if ! mkdir -p "${DATA_DIR}/wallpapers" "${DATA_DIR}/extensions" "${DATA_DIR}/releases" \
+      "${DATA_DIR}/app-icons" "${DATA_DIR}/state" 2>/dev/null; then
+    DATA_DIR="${PACKAGE_VAR}/shared"
+    mkdir -p "${DATA_DIR}/wallpapers" "${DATA_DIR}/extensions" "${DATA_DIR}/releases" \
+      "${DATA_DIR}/app-icons" "${DATA_DIR}/state"
+  fi
 
   # The DSM CGI proxy (webman user) reads the backend port from a world-readable file.
   printf '%s\n' "${PORT}" > "${PACKAGE_VAR}/ui-port.txt" 2>/dev/null || true
   chmod 644 "${PACKAGE_VAR}/ui-port.txt" 2>/dev/null || true
   if [ -d "${TARGET}/ui" ]; then
-    printf '%s\n' "${PORT}" > "${TARGET}/ui/port.txt" 2>/dev/null || true
-    chmod 644 "${TARGET}/ui/port.txt" 2>/dev/null || true
+    rm -f "${TARGET}/ui/port.txt" 2>/dev/null || true
+    ln -sf "${PACKAGE_VAR}/ui-port.txt" "${TARGET}/ui/port.txt" 2>/dev/null || true
   fi
 
   export PORT
@@ -71,8 +80,13 @@ do_start() {
   export GENTV_TARGET_DIR="${TARGET}"
   export GENTV_BACKUP_DIR="${PACKAGE_VAR}/backups"
   export GENTV_HOST="${GENTV_HOST:-0.0.0.0}"
+  export HOME="${PACKAGE_VAR}"
   export LANG=en_US.UTF-8
   export TMPDIR="${PACKAGE_TMP}"
+  if [ -x "${TARGET}/jre/bin/java" ]; then
+    export JAVA_HOME="${TARGET}/jre"
+    export PATH="${JAVA_HOME}/bin:${PATH}"
+  fi
   cd "${TARGET}"
   nohup "${BIN}" serve >"${LOG_FILE}" 2>&1 &
   echo $! >"${PID_FILE}"

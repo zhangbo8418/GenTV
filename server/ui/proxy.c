@@ -66,18 +66,21 @@ static int read_port(void) {
     const char *env = getenv("GENTV_UI_PORT_FILE");
     if (env && *env) return port_from_file(env);
 
+    /* Canonical location written by start-stop-status (package var is writable). */
+    int port = port_from_file("/var/packages/GenTVServer/var/ui-port.txt");
+    if (port) return port;
+
     const char *script = getenv("SCRIPT_FILENAME");
     if (script && *script) {
         snprintf(path, sizeof(path), "%s", script);
         char *slash = strrchr(path, '/');
         if (slash) {
             snprintf(slash, sizeof(path) - (size_t)(slash - path), "/port.txt");
-            int port = port_from_file(path);
+            port = port_from_file(path);
             if (port) return port;
         }
     }
-    /* Fallback written by start-stop-status into the package var directory. */
-    return port_from_file("/var/packages/GenTVServer/var/ui-port.txt");
+    return 0;
 }
 
 static int send_all(int fd, const char *data, size_t len) {
