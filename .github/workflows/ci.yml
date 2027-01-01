@@ -67,19 +67,33 @@ jobs:
   rust-server:
     needs: tv
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: geminilake, arch: x86_64 }
+          - { platform: rtd1296, arch: aarch64 }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
-      - uses: mlugg/setup-zig@v2
-      - run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo install cargo-zigbuild --locked
+          targets: ${{ matrix.arch == 'x86_64' && 'x86_64-unknown-linux-gnu' || 'aarch64-unknown-linux-gnu' }}
+      - name: Cache Synology Toolkit (pkgscripts-ng + DSM 7.2 EnvDeploy)
+        uses: actions/cache@v4
+        with:
+          path: |
+            .toolkit/pkgscripts-ng
+            .toolkit/toolkit_tarballs
+            .toolkit/build_env
+          key: syno-toolkit-7.2-${{ matrix.platform }}-${{ hashFiles('server/tools/syno/*.sh') }}-v1
+          restore-keys: |
+            syno-toolkit-7.2-${{ matrix.platform }}-
       - uses: actions/download-artifact@v4
         with:
           name: gentv-tv-debug
           path: server/pkg/client
-      - run: |
+      - name: Prepare APK template and apksigner
+        run: |
           mv server/pkg/client/app-debug.apk server/pkg/client/gentv-tv.apk
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           SIGNER="$(find "$SDK/build-tools" -name apksigner.jar | sort | tail -n 1)"
@@ -87,48 +101,27 @@ jobs:
           mkdir -p server/pkg/apktool
           cp "$SIGNER" server/pkg/apktool/apksigner.jar
       - run: cargo test --manifest-path server/Cargo.toml
-      - run: cargo build --release --manifest-path server/Cargo.toml --target x86_64-unknown-linux-musl
-      - run: cargo zigbuild --release --manifest-path server/Cargo.toml --target aarch64-unknown-linux-musl
-      - name: Build DSM CGI frontend
+      - name: Build server + CGI + JRE with Synology Toolkit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          CC="zig cc -target x86_64-linux-musl" server/tools/build_ui_cgi.sh x86_64 server/pkg/ui/x86_64
-          CC="zig cc -target aarch64-linux-musl" server/tools/build_ui_cgi.sh aarch64 server/pkg/ui/aarch64
-          file server/pkg/ui/x86_64/*.cgi server/pkg/ui/aarch64/*.cgi
-      - name: Bundle JRE for APK signing
+          chmod +x server/tools/syno/*.sh server/tools/build_ui_cgi.sh
+          server/tools/syno/build.sh ${{ matrix.platform }} out/${{ matrix.arch }}
+      - name: Package DSM 7 SPK
         run: |
-          set -euo pipefail
-          mkdir -p server/pkg/jre/x86_64 server/pkg/jre/aarch64
-          curl -fSL --retry 3 -o /tmp/jre-x64.tar.gz \
-            "https://api.adoptium.net/v3/binary/latest/17/ga/linux/x64/jre/hotspot/normal/eclipse"
-          tar -xzf /tmp/jre-x64.tar.gz -C server/pkg/jre/x86_64 --strip-components=1
-          curl -fSL --retry 3 -o /tmp/jre-arm64.tar.gz \
-            "https://api.adoptium.net/v3/binary/latest/17/ga/linux/aarch64/jre/hotspot/normal/eclipse"
-          tar -xzf /tmp/jre-arm64.tar.gz -C server/pkg/jre/aarch64 --strip-components=1
-          test -x server/pkg/jre/x86_64/bin/java
-          test -x server/pkg/jre/aarch64/bin/java
-          server/pkg/jre/x86_64/bin/java -version
-      - run: |
           python3 server/tools/build_spk.py \
-            --binary server/target/x86_64-unknown-linux-musl/release/gentv-server \
+            --binary out/${{ matrix.arch }}/gentv-server \
             --apk server/pkg/client/gentv-tv.apk --apktool server/pkg/apktool \
-            --ui-dir server/pkg/ui/x86_64 --jre-dir server/pkg/jre/x86_64 \
-            --arch x86_64 --out out/GenTVServer-3.7.39-synology-x86_64.spk
-          python3 server/tools/build_spk.py \
-            --binary server/target/aarch64-unknown-linux-musl/release/gentv-server \
-            --apk server/pkg/client/gentv-tv.apk --apktool server/pkg/apktool \
-            --ui-dir server/pkg/ui/aarch64 --jre-dir server/pkg/jre/aarch64 \
-            --arch aarch64 --out out/GenTVServer-3.7.39-synology-aarch64.spk
-          cp server/target/x86_64-unknown-linux-musl/release/gentv-server out/gentv-server-x86_64
-          cp server/target/aarch64-unknown-linux-musl/release/gentv-server out/gentv-server-aarch64
+            --ui-dir out/${{ matrix.arch }}/ui --jre-dir out/${{ matrix.arch }}/jre \
+            --arch ${{ matrix.arch }} --out out/GenTVServer-3.7.39-synology-${{ matrix.arch }}.spk
+          cp out/${{ matrix.arch }}/gentv-server out/gentv-server-${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         with:
-          name: gentv-server-linux
-          path: |
-            out/gentv-server-x86_64
-            out/gentv-server-aarch64
+          name: gentv-server-${{ matrix.arch }}
+          path: out/gentv-server-${{ matrix.arch }}
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: gentv-synology-spk
-          path: out/*.spk
+          name: gentv-synology-spk-${{ matrix.arch }}
+          path: out/GenTVServer-3.7.39-synology-${{ matrix.arch }}.spk
           if-no-files-found: error

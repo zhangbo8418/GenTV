@@ -5,7 +5,10 @@
 #   server/tools/build_ui_cgi.sh <x86_64|aarch64> <out-dir>
 #
 # Compiler selection:
-#   - env CC overrides everything (e.g. "zig cc -target aarch64-linux-musl")
+#   - env CC overrides everything (e.g. Synology Toolkit gcc, or "zig cc -target ...")
+#   - env CFLAGS / LDFLAGS are forwarded to the compiler (used for --sysroot)
+#   - env GENTV_CGI_STATIC=0 links dynamically against the toolchain sysroot
+#     (default is -static for musl/zig builds)
 #   - otherwise x86_64 -> x86_64-linux-musl-gcc (musl-tools)
 #               aarch64 -> aarch64-linux-musl-gcc
 #   - falls back to zig cc when available, then host gcc for x86_64.
@@ -18,13 +21,20 @@ SRC="${ROOT}/server/ui"
 
 mkdir -p "${OUT}"
 
+EXTRA_CFLAGS="${CFLAGS:-}"
+EXTRA_LDFLAGS="${LDFLAGS:-}"
+STATIC_FLAG="-static"
+if [ "${GENTV_CGI_STATIC:-1}" = "0" ]; then
+    STATIC_FLAG=""
+fi
+
 compile() {
     name="$1"
     src="$2"
     dst="${OUT}/${name}"
     if [ -n "${CC:-}" ]; then
         # shellcheck disable=SC2086
-        ${CC} -O2 -Wall -static -s -o "${dst}" "${src}"
+        ${CC} ${EXTRA_CFLAGS} -O2 -Wall ${STATIC_FLAG} -s -o "${dst}" "${src}" ${EXTRA_LDFLAGS}
     elif [ "${ARCH}" = "x86_64" ] && command -v x86_64-linux-musl-gcc >/dev/null 2>&1; then
         x86_64-linux-musl-gcc -O2 -Wall -static -s -o "${dst}" "${src}"
     elif [ "${ARCH}" = "x86_64" ] && command -v musl-gcc >/dev/null 2>&1; then

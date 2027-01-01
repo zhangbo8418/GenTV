@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -94,12 +95,27 @@ pub struct BakeStatus {
     pub message: String,
     pub error: String,
     pub updated_at: i64,
+    pub started_at: i64,
+    pub finished_at: i64,
+    pub elapsed_ms: i64,
+    pub logs: Vec<String>,
 }
 
 impl Default for BakeStatus {
     fn default() -> Self {
         Self { running: false, url: String::new(), phase: "idle".into(), percent: 0,
-               message: "空闲".into(), error: String::new(), updated_at: 0 }
+               message: "空闲".into(), error: String::new(), updated_at: 0,
+               started_at: 0, finished_at: 0, elapsed_ms: 0, logs: Vec::new() }
+    }
+}
+
+fn stamp() -> String { chrono::Local::now().format("%H:%M:%S").to_string() }
+
+fn push_log(status: &mut BakeStatus, line: impl Into<String>) {
+    status.logs.push(format!("[{}] {}", stamp(), line.into()));
+    if status.logs.len() > 60 {
+        let drop = status.logs.len() - 60;
+        status.logs.drain(0..drop);
     }
 }
 
@@ -114,7 +130,13 @@ pub struct BakeJob(Arc<Mutex<BakeInner>>);
 
 impl BakeJob {
     pub fn status(&self) -> BakeStatus {
-        self.0.lock().map(|s| s.status.clone()).unwrap_or_default()
+        let mut s = self.0.lock().map(|s| s.status.clone()).unwrap_or_default();
+        let now = chrono::Utc::now().timestamp_millis();
+        if s.started_at > 0 {
+            let end = if s.finished_at > 0 { s.finished_at } else { now };
+            s.elapsed_ms = (end - s.started_at).max(0);
+        }
+        s
     }
     fn set(&self, mut f: impl FnMut(&mut BakeStatus)) {
         if let Ok(mut guard) = self.0.lock() {
@@ -122,6 +144,24 @@ impl BakeJob {
             guard.status.percent = guard.status.percent.clamp(0, 100);
             guard.status.updated_at = chrono::Utc::now().timestamp_millis();
         }
+    }
+    /// Update the visible stage: phase key, percentage, message and a log line.
+    fn stage(&self, phase: &str, percent: i32, message: impl Into<String>) {
+        let message = message.into();
+        self.set(|s| {
+            s.phase = phase.to_string();
+            s.percent = percent;
+            push_log(s, message.clone());
+            s.message = message.clone();
+        });
+    }
+    /// Advance only the percentage/message without writing a log line.
+    fn progress(&self, percent: i32, message: impl Into<String>) {
+        let message = message.into();
+        self.set(|s| {
+            s.percent = percent;
+            s.message = message.clone();
+        });
     }
     pub fn start(&self, paths: Paths, settings: Settings, url: String) -> Result<(), String> {
         let mut url = url.trim().to_string();
@@ -137,9 +177,12 @@ impl BakeJob {
                 return Ok(());
             }
             guard.pending = None;
-            guard.status = BakeStatus { running: true, url: url.clone(), phase: "queue".into(),
-                percent: 0, message: "排队中…".into(), error: String::new(),
-                updated_at: chrono::Utc::now().timestamp_millis() };
+            let now = chrono::Utc::now().timestamp_millis();
+            let mut status = BakeStatus { running: true, url: url.clone(), phase: "queue".into(),
+                percent: 1, message: "排队中…".into(), error: String::new(),
+                updated_at: now, started_at: now, finished_at: 0, elapsed_ms: 0, logs: Vec::new() };
+            push_log(&mut status, format!("开始生成 APK，目标地址 {url}"));
+            guard.status = status;
         }
         self.spawn(paths, settings, url);
         Ok(())
@@ -149,14 +192,26 @@ impl BakeJob {
         std::thread::spawn(move || {
             let result = bake_sync(&paths, &settings, &url, &job);
             let next = if let Ok(mut guard) = job.0.lock() {
+                let now = chrono::Utc::now().timestamp_millis();
                 guard.status.running = false;
+                guard.status.finished_at = now;
+                guard.status.updated_at = now;
                 match &result {
-                    Ok(()) => { guard.status.phase = "done".into(); guard.status.percent = 100;
-                        guard.status.message = "生成完成".into(); guard.status.error.clear(); }
-                    Err(e) => { guard.status.phase = "error".into(); guard.status.message = e.clone();
-                        guard.status.error = e.clone(); }
+                    Ok(()) => {
+                        guard.status.phase = "done".into();
+                        guard.status.percent = 100;
+                        let elapsed = (now - guard.status.started_at).max(0);
+                        guard.status.message = "生成完成".into();
+                        guard.status.error.clear();
+                        push_log(&mut guard.status, format!("生成完成，用时 {:.1}s", elapsed as f64 / 1000.0));
+                    }
+                    Err(e) => {
+                        guard.status.phase = "error".into();
+                        guard.status.message = e.clone();
+                        guard.status.error = e.clone();
+                        push_log(&mut guard.status, format!("失败：{e}"));
+                    }
                 }
-                guard.status.updated_at = chrono::Utc::now().timestamp_millis();
                 guard.pending.take()
             } else { None };
             let _ = result;
@@ -170,6 +225,7 @@ impl BakeJob {
 pub fn bake_sync(paths: &Paths, settings: &Settings, url: &str, job: &BakeJob) -> Result<(), String> {
     let template = paths.template();
     let output = paths.output();
+    job.stage("prepare", 3, format!("检查 APK 模板：{}", template.display()));
     if !template.is_file() { return Err(format!("缺少 APK 模板：{}", template.display())); }
     std::fs::create_dir_all(&paths.tmp).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&paths.data).map_err(|e| e.to_string())?;
@@ -177,16 +233,33 @@ pub fn bake_sync(paths: &Paths, settings: &Settings, url: &str, job: &BakeJob) -
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
 
+    let tpl_size = std::fs::metadata(&template).map(|m| m.len()).unwrap_or(0);
+    job.stage("rewrite", 6, format!("读取模板（{} KB），准备写入服务器地址", (tpl_size + 1023) / 1024));
+
     let unsigned = work.join("unsigned.apk");
-    job.set(|s| { s.phase = "rewrite".into(); s.percent = 10; s.message = "写入服务器地址…".into(); });
-    rewrite_apk(&template, &unsigned, &(url.to_string() + "\n"))
-        .map_err(|e| format!("改写 APK 失败：{e}"))?;
+    rewrite_apk_progress(&template, &unsigned, &(url.to_string() + "\n"), |done, total| {
+        let pct = 8 + ((done * 40) / total.max(1)) as i32;
+        job.progress(pct, format!("写入服务器地址… 条目 {done}/{total}"));
+    }).map_err(|e| format!("改写 APK 失败：{e}"))?;
+    job.stage("rewrite", 50, format!("服务器地址已写入：{url}"));
+
+    job.stage("keystore", 54, "准备签名密钥与工具");
+    if !paths.keystore(settings).is_file() && paths.apksigner.is_file() {
+        return Err(format!("缺少签名密钥库：{}（请先点击“生成签名”）", paths.keystore(settings).display()));
+    }
 
     let signed = work.join("signed.apk");
-    job.set(|s| { s.phase = "sign".into(); s.percent = 55; s.message = "签名 APK…".into(); });
-    sign_apk(paths, settings, &unsigned, &signed)?;
+    job.stage("sign", 58, "调用 apksigner 签名（v1 + v2 + v3）…");
+    sign_apk(paths, settings, &unsigned, &signed, job)?;
+    job.stage("sign", 86, "APK 签名完成");
 
-    job.set(|s| { s.phase = "install".into(); s.percent = 90; s.message = "写入成品…".into(); });
+    job.stage("verify", 90, "校验签名结果…");
+    verify_apk(paths, &signed)?;
+    let size = std::fs::metadata(&signed).map(|m| m.len()).unwrap_or(0);
+    if size == 0 { return Err("签名后的 APK 为空".into()); }
+    job.stage("verify", 94, format!("校验通过，APK 大小 {} KB", (size + 1023) / 1024));
+
+    job.stage("install", 96, "写入成品并更新下载页…");
     std::fs::rename(&signed, &output)
         .or_else(|_| std::fs::copy(&signed, &output).map(|_| ()))
         .map_err(|e| format!("保存 APK 失败：{e}"))?;
@@ -197,10 +270,19 @@ pub fn bake_sync(paths: &Paths, settings: &Settings, url: &str, job: &BakeJob) -
 
 /// Rewrite the pinned API URL asset, dropping stale v1 signatures and keeping native .so uncompressed.
 pub fn rewrite_apk(src: &Path, dst: &Path, content: &str) -> std::io::Result<()> {
+    rewrite_apk_progress(src, dst, content, |_, _| {})
+}
+
+/// Same as [`rewrite_apk`] but reports `(processed_entries, total_entries)` so the
+/// admin console can show a live progress bar while the zip is rewritten.
+pub fn rewrite_apk_progress(
+    src: &Path, dst: &Path, content: &str, mut on_progress: impl FnMut(usize, usize),
+) -> std::io::Result<()> {
     let mut zin = ZipArchive::new(std::fs::File::open(src)?)?;
+    let total = zin.len();
     let mut zout = ZipWriter::new(std::fs::File::create(dst)?);
     let mut found = false;
-    for i in 0..zin.len() {
+    for i in 0..total {
         let mut entry = zin.by_index(i)?;
         let name = entry.name().to_string();
         if name.starts_with("META-INF/") { continue; }
@@ -221,6 +303,7 @@ pub fn rewrite_apk(src: &Path, dst: &Path, content: &str) -> std::io::Result<()>
             zout.start_file(name, opts)?;
             std::io::copy(&mut entry, &mut zout)?;
         }
+        if i % 8 == 0 || i + 1 == total { on_progress(i + 1, total); }
     }
     if !found {
         let asset_opts: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default()
@@ -229,14 +312,42 @@ pub fn rewrite_apk(src: &Path, dst: &Path, content: &str) -> std::io::Result<()>
         zout.write_all(content.as_bytes())?;
     }
     zout.finish()?;
+    on_progress(total.max(1), total.max(1));
     Ok(())
 }
 
-fn sign_apk(paths: &Paths, settings: &Settings, unsigned: &Path, signed: &Path) -> Result<(), String> {
+fn verify_apk(paths: &Paths, signed: &Path) -> Result<(), String> {
+    if !paths.apksigner.is_file() { return Ok(()); }
+    let out = Command::new(&paths.java)
+        .arg("-jar").arg(&paths.apksigner)
+        .arg("verify").arg("--verbose").arg(signed)
+        .output().map_err(|e| format!("无法启动签名校验：{e}"))?;
+    if !out.status.success() {
+        let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(format!("APK 签名校验失败：{detail}"));
+    }
+    Ok(())
+}
+
+fn sign_apk(paths: &Paths, settings: &Settings, unsigned: &Path, signed: &Path, job: &BakeJob) -> Result<(), String> {
     if paths.apksigner.is_file() {
         let ks = paths.keystore(settings);
         if !ks.is_file() { return Err(format!("缺少签名密钥库：{}（请先点击“生成签名”）", ks.display())); }
         let pass = paths.pass();
+        let stop = Arc::new(AtomicBool::new(false));
+        let ticker = {
+            let job = job.clone();
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let mut pct = 60;
+                while !stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(350));
+                    if stop.load(Ordering::Relaxed) { break; }
+                    if pct < 84 { pct += 2; }
+                    job.progress(pct, "调用 apksigner 签名（v1 + v2 + v3）…");
+                }
+            })
+        };
         let out = Command::new(&paths.java)
             .arg("-jar").arg(&paths.apksigner)
             .arg("sign")
@@ -250,6 +361,8 @@ fn sign_apk(paths: &Paths, settings: &Settings, unsigned: &Path, signed: &Path) 
             .arg("--out").arg(signed)
             .arg(unsigned)
             .output().map_err(|e| format!("无法启动 Java 签名：{e}"))?;
+        stop.store(true, Ordering::Relaxed);
+        let _ = ticker.join();
         if !out.status.success() {
             return Err(format!("APK 签名失败：{}", String::from_utf8_lossy(&out.stderr).trim()));
         }

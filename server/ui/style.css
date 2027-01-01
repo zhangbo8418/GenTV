@@ -170,6 +170,81 @@ code {
 }
 .status-line { margin-top: 8px; font-size: 12.5px; color: var(--muted); min-height: 19px; }
 
+/* APK 烤包进度面板 */
+.bake {
+    margin-top: 22px;
+    padding: 16px 18px 14px;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    background: #f8fafc;
+}
+.bake-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    margin-bottom: 12px;
+}
+.bake-stage { display: flex; align-items: center; gap: 9px; font-size: 13.5px; font-weight: 600; color: #0f172a; }
+.bake-dot {
+    width: 9px; height: 9px; border-radius: 50%; background: #cbd5e1; flex-shrink: 0;
+}
+.bake.running .bake-dot {
+    background: #3b82f6;
+    box-shadow: 0 0 0 0 rgba(59, 130, 246, .55);
+    animation: bake-pulse 1.3s ease-out infinite;
+}
+.bake.done .bake-dot { background: #16a34a; }
+.bake.error .bake-dot { background: #dc2626; }
+@keyframes bake-pulse {
+    0% { box-shadow: 0 0 0 0 rgba(59, 130, 246, .5); }
+    70% { box-shadow: 0 0 0 7px rgba(59, 130, 246, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0); }
+}
+.bake-pct { font-size: 22px; font-weight: 700; color: #0f172a; line-height: 1; font-variant-numeric: tabular-nums; }
+.bake-pct small { font-size: 12px; font-weight: 500; color: var(--muted); margin-left: 2px; }
+.bake .progress { margin-top: 0; height: 10px; }
+.bake.running .progress > div {
+    background: linear-gradient(90deg, #3b82f6, #60a5fa, #93c5fd, #3b82f6);
+    background-size: 220% 100%;
+    animation: bake-flow 1.4s linear infinite;
+}
+.bake.done .progress > div { background: linear-gradient(90deg, #16a34a, #4ade80); }
+.bake.error .progress > div { background: linear-gradient(90deg, #dc2626, #f87171); }
+@keyframes bake-flow {
+    from { background-position: 100% 0; }
+    to { background-position: -120% 0; }
+}
+.bake-steps {
+    display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px;
+}
+.bake-steps span {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 11px; border-radius: 999px;
+    background: #eef2f7; color: #64748b; font-size: 12px; font-weight: 500;
+    transition: background .2s, color .2s;
+}
+.bake-steps span::before {
+    content: ""; width: 6px; height: 6px; border-radius: 50%; background: #cbd5e1;
+}
+.bake-steps span.active { background: #dbeafe; color: #1d4ed8; font-weight: 600; }
+.bake-steps span.active::before { background: #2563eb; animation: bake-blink 1s ease-in-out infinite; }
+.bake-steps span.done { background: #dcfce7; color: #166534; }
+.bake-steps span.done::before { background: #16a34a; }
+.bake-steps span.fail { background: #fee2e2; color: #991b1b; }
+.bake-steps span.fail::before { background: #dc2626; }
+@keyframes bake-blink { 50% { opacity: .35; } }
+.bake-foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    margin-top: 12px; font-size: 12.5px; color: #475569;
+}
+.bake-foot #bake-elapsed { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bake-log {
+    margin: 12px 0 0; padding: 10px 12px; max-height: 132px; overflow: auto;
+    border-radius: 9px; background: #0f172a; color: #cbd5e1;
+    font: 11.5px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    white-space: pre-wrap; word-break: break-all;
+}
+.bake-log:empty { display: none; }
+.bake.error .bake-foot #bake-msg { color: #b91c1c; }
+
 table.kv { width: 100%; border-collapse: collapse; font-size: 13px; }
 table.kv td { padding: 9px 0; border-bottom: 1px solid #f1f5f9; vertical-align: top; }
 table.kv td:first-child { color: var(--muted); width: 170px; }

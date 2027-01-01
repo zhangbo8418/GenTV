@@ -9,10 +9,30 @@ use std::path::PathBuf;
 
 const DOWNLOAD_HTML: &str = include_str!("../web/download.html");
 
+/// Embedded artwork for the public download page. Keeping the bytes inside the
+/// binary means the page works no matter how the server was launched.
+const ASSETS: &[(&str, &[u8], &str)] = &[
+    ("logo.png", include_bytes!("../web/assets/logo.png"), "image/png"),
+    ("hero.jpg", include_bytes!("../web/assets/hero.jpg"), "image/jpeg"),
+    ("default.jpg", include_bytes!("../web/assets/default.jpg"), "image/jpeg"),
+    ("tea-bear.jpg", include_bytes!("../web/assets/tea-bear.jpg"), "image/jpeg"),
+    ("sakura.jpg", include_bytes!("../web/assets/sakura.jpg"), "image/jpeg"),
+    ("snow.jpg", include_bytes!("../web/assets/snow.jpg"), "image/jpeg"),
+    ("milky.jpg", include_bytes!("../web/assets/milky.jpg"), "image/jpeg"),
+    ("cat.jpg", include_bytes!("../web/assets/cat.jpg"), "image/jpeg"),
+];
+
 /// Public, unauthenticated endpoints: the static download page and the baked
 /// TV APK. Everything admin-related stays behind `/api/admin/*` and the DSM CGI.
 pub fn handle(st: &AppState, method: &Method, path: &str) -> Option<Response<Body>> {
     if method != Method::GET && method != Method::HEAD { return None; }
+    if let Some(name) = path.strip_prefix("/assets/") {
+        if let Some((_, bytes, content_type)) = ASSETS.iter().find(|(n, _, _)| *n == name) {
+            return Some(sized_response(StatusCode::OK, bytes.to_vec(), content_type,
+                "public, max-age=86400", method));
+        }
+        return Some(empty(StatusCode::NOT_FOUND));
+    }
     match path {
         "/" | "/download" | "/download/" | "/download/index.html" => Some(html_page(method)),
         "/favicon.ico" => Some(empty(StatusCode::NO_CONTENT)),

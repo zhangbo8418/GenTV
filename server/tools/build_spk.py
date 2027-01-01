@@ -3,8 +3,12 @@
 
 Usage:
   python3 server/tools/build_spk.py \
-      --binary server/target/x86_64-unknown-linux-musl/release/gentv-server \
+      --binary out/x86_64/gentv-server \
+      --ui-dir out/x86_64/ui --jre-dir out/x86_64/jre \
       --arch x86_64 --out out/GenTVServer-3.7.39-synology-x86_64.spk
+
+Binaries, CGI and the bundled JRE are built with the Synology DSM 7.2 Toolkit
+(see server/tools/syno/build.sh), so the package targets DSM 7.2+.
 
 The SPK never bundles official media resources; they live in the DSM shared
 folder "GenTV" (/volume1/GenTV) and are fetched by the admin console sync
@@ -76,7 +80,7 @@ def build(args):
         stage = Path(td)
         pkg_root = stage / 'package'
         spk = stage / 'spk'
-        for d in ('bin', 'client', 'apktool', 'ui/images', 'conf'):
+        for d in ('bin', 'client', 'ui/images', 'conf'):
             (pkg_root / d).mkdir(parents=True)
         for d in ('scripts', 'conf', 'WIZARD_UIFILES'):
             (spk / d).mkdir(parents=True)
@@ -160,7 +164,7 @@ maintainer="GenTV"
 maintainer_url="https://github.com/zhangbo8418/GenTV"
 distributor="GenTV"
 distributor_url="https://github.com/zhangbo8418/GenTV"
-os_min_ver="7.0-40851"
+os_min_ver="7.2-64570"
 reloadui="yes"
 dsmuidir="ui"
 dsmappname="SYNO.SDS.GenTVServer.Instance"

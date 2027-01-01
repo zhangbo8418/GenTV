@@ -168,11 +168,32 @@
                         </div>
                         <div class="actions">
                             <button class="btn ghost" onclick="generateSigning()">生成签名密钥</button>
-                            <button class="btn primary" onclick="bakeApk()">生成 APK</button>
+                            <button class="btn primary" id="bake-btn" onclick="bakeApk()">生成 APK</button>
                             <a class="btn success" id="download-apk" href="#" style="display:none">下载 APK</a>
                         </div>
-                        <div class="progress"><div id="bake-bar"></div></div>
-                        <div class="status-line" id="bake-msg">空闲</div>
+
+                        <div class="bake" id="bake-panel">
+                            <div class="bake-head">
+                                <div class="bake-stage">
+                                    <span class="bake-dot" id="bake-dot"></span>
+                                    <span id="bake-stage">空闲</span>
+                                </div>
+                                <div class="bake-pct"><span id="bake-percent">0</span><small>%</small></div>
+                            </div>
+                            <div class="progress"><div id="bake-bar"></div></div>
+                            <div class="bake-steps" id="bake-steps">
+                                <span data-step="prepare">校验模板</span>
+                                <span data-step="rewrite">写入地址</span>
+                                <span data-step="sign">签名 APK</span>
+                                <span data-step="verify">校验签名</span>
+                                <span data-step="install">写入成品</span>
+                            </div>
+                            <div class="bake-foot">
+                                <span id="bake-msg">空闲</span>
+                                <span id="bake-elapsed"></span>
+                            </div>
+                            <pre class="bake-log" id="bake-log"></pre>
+                        </div>
                     </div>
                 </section>
 

@@ -78,8 +78,12 @@
             $('download-apk').href = PROXY + '/api/admin/apk/download';
             if (d.apk.ready) {
                 $('download-apk').style.display = 'inline-flex';
-                $('bake-msg').textContent = '已生成 · ' + (d.apk.size / 1048576).toFixed(1) +
-                    ' MB · 写入地址 ' + (d.apk.baked_url || '未知');
+                if (!d.apk.bake || !d.apk.bake.running) {
+                    $('bake-msg').textContent = '已生成 · ' + (d.apk.size / 1048576).toFixed(1) +
+                        ' MB · 写入地址 ' + (d.apk.baked_url || '未知');
+                }
+            } else {
+                $('download-apk').style.display = 'none';
             }
             renderStatus(d.status);
             pollBake(d.apk.bake);
@@ -175,22 +179,91 @@
             .catch(function (e) { notify(e.message || '测试失败', false); });
     }
 
+    /* ---------- APK 烤包进度 ---------- */
+    var BAKE_STEPS = ['prepare', 'rewrite', 'sign', 'verify', 'install'];
+    var BAKE_LABELS = {
+        idle: '空闲', queue: '排队中', prepare: '校验 APK 模板', rewrite: '写入服务器地址',
+        keystore: '准备签名密钥', sign: '签名 APK', verify: '校验签名结果',
+        install: '写入成品', done: '生成完成', error: '生成失败'
+    };
+    var bakeStep = -1;
+
+    function formatElapsed(ms) {
+        if (!ms || ms < 0) return '';
+        var s = ms / 1000;
+        if (s < 60) return s.toFixed(1) + ' 秒';
+        var m = Math.floor(s / 60);
+        return m + ' 分 ' + Math.round(s - m * 60) + ' 秒';
+    }
+
+    function renderBake(x) {
+        if (!x) return;
+        var panel = $('bake-panel');
+        var phase = x.phase || 'idle';
+        var running = !!x.running;
+        panel.className = 'bake' + (running ? ' running' : '') +
+            (phase === 'done' ? ' done' : '') + (phase === 'error' ? ' error' : '');
+
+        var pct = Math.max(0, Math.min(100, Number(x.percent) || 0));
+        $('bake-bar').style.width = pct + '%';
+        $('bake-percent').textContent = pct;
+        $('bake-stage').textContent = BAKE_LABELS[phase] || phase;
+        $('bake-msg').textContent = phase === 'done'
+            ? (x.message || '生成完成') + (x.url ? ' · 写入地址 ' + x.url : '')
+            : (x.message || '空闲');
+        $('bake-elapsed').textContent = x.elapsed_ms > 0
+            ? (running ? '已用时 ' : '用时 ') + formatElapsed(x.elapsed_ms)
+            : '';
+
+        var idx = BAKE_STEPS.indexOf(phase);
+        if (phase === 'keystore') idx = 2;
+        if (phase === 'queue') idx = 0;
+        if (idx >= 0) bakeStep = idx;
+        var failed = phase === 'error';
+        var doneAll = phase === 'done';
+        document.querySelectorAll('#bake-steps span').forEach(function (el, i) {
+            el.className = '';
+            if (doneAll) { el.classList.add('done'); return; }
+            if (failed) {
+                if (i < bakeStep) el.classList.add('done');
+                else if (i === bakeStep) el.classList.add('fail');
+                return;
+            }
+            if (idx < 0) return;
+            if (i < idx) el.classList.add('done');
+            else if (i === idx) el.classList.add('active');
+        });
+
+        var log = $('bake-log');
+        var lines = x.logs || [];
+        log.textContent = lines.join('\n');
+        log.scrollTop = log.scrollHeight;
+
+        var btn = $('bake-btn');
+        if (btn) btn.disabled = running;
+    }
+
     function pollBake(b) {
         if (bakeTimer) { clearInterval(bakeTimer); bakeTimer = null; }
         if (!b) return;
+        var wasRunning = !!(b.running);
         function upd(x) {
-            $('bake-bar').style.width = (x.percent || 0) + '%';
-            $('bake-msg').textContent = (x.phase || 'idle') + ' · ' + (x.message || '');
+            renderBake(x);
             if (x.running) return;
-            if (x.phase === 'done') { notify('APK 生成完成'); load(); }
-            else if (x.phase === 'error') notify(x.error || x.message || '生成失败', false);
+            if (bakeTimer) { clearInterval(bakeTimer); bakeTimer = null; }
+            if (x.phase === 'done') {
+                if (wasRunning) notify('APK 生成完成');
+                load();
+            } else if (x.phase === 'error') {
+                notify(x.error || x.message || '生成失败', false);
+            }
         }
         upd(b);
         if (b.running) {
             bakeTimer = setInterval(function () {
                 api('/api/admin/apk/status').then(function (r) { return r.json(); })
-                    .then(function (d) { upd(d.bake); }).catch(function () { });
-            }, 1500);
+                    .then(function (d) { if (d.ok) upd(d.bake); }).catch(function () { });
+            }, 800);
         }
     }
 
