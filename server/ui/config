@@ -6,9 +6,7 @@
             "desc": "GenTV 服务端管理台",
             "icon": "images/icon_{0}.png",
             "title": "GenTV Server",
-            "texts": "texts",
             "allowMultiInstance": false,
-            "waterfallLoadTexts": true,
             "appWindow": "SYNO.SDS.GenTVServer.Main",
             "depend": []
         },
@@ -16,7 +14,6 @@
             "type": "lib",
             "title": "GenTV Server",
             "icon": "images/icon_{0}.png",
-            "texts": "texts",
             "depend": []
         }
     }

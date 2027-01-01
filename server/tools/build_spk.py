@@ -19,7 +19,7 @@ Layout follows tvbox-repo / KOTV DSM 7 packages:
   outer SPK: INFO, package.tgz (gzip), scripts/, conf/, WIZARD_UIFILES/, icons
   package.tgz: bin/gentv-server, client/gentv-tv.apk, apktool/, ui/ (DSM webman
                static UI + CGI + ui/config desktop app entry + icons),
-               conf/GenTVServer.sc (port-config), optional jre/.
+               optional jre/ (DSM 7 does not use .sc port-config).
 """
 import argparse
 import hashlib
@@ -138,9 +138,6 @@ def build(args):
                 raise SystemExit(f'CGI binary not found: {src} (run server/tools/build_ui_cgi.sh {arch} {ui_bin})')
             shutil.copy2(src, pkg_root / 'ui' / name)
             os.chmod(pkg_root / 'ui' / name, 0o755)
-        # port-config protocol file is resolved inside the extracted package.
-        shutil.copy2(TEMPLATE / 'conf' / 'GenTVServer.sc', pkg_root / 'conf' / 'GenTVServer.sc')
-
         # --- outer SPK metadata -------------------------------------------
         for folder in ('scripts', 'conf', 'WIZARD_UIFILES'):
             src = TEMPLATE / folder
@@ -151,9 +148,6 @@ def build(args):
                     shutil.copy2(item, dst)
                     if folder == 'scripts':
                         os.chmod(dst, 0o755)
-        # Only the protocol file is needed in the outer conf (plus privilege/resource).
-        os.chmod(spk / 'conf' / 'GenTVServer.sc', 0o644)
-
         icon_src = args.icon or ROOT.parent / 'launcher' / 'app' / 'src' / 'main' / 'res' / 'mipmap-nodpi' / 'ic_launcher.png'
         make_icon(icon_src, spk / 'PACKAGE_ICON.PNG', 72)
         make_icon(icon_src, spk / 'PACKAGE_ICON_256.PNG', 256)
@@ -175,7 +169,6 @@ maintainer_url="https://github.com/zhangbo8418/GenTV"
 distributor="GenTV"
 distributor_url="https://github.com/zhangbo8418/GenTV"
 os_min_ver="7.2-64570"
-reloadui="yes"
 dsmuidir="ui"
 dsmappname="SYNO.SDS.GenTVServer.Instance"
 startable="yes"

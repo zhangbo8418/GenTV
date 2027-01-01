@@ -89,7 +89,7 @@ do_start() {
     export PATH="${JAVA_HOME}/bin:${PATH}"
   fi
   cd "${TARGET}"
-  nohup "${BIN}" serve >"${LOG_FILE}" 2>&1 &
+  nohup "${BIN}" serve </dev/null >"${LOG_FILE}" 2>&1 &
   echo $! >"${PID_FILE}"
   sleep 1
   if ! is_running; then
