@@ -10,12 +10,12 @@
     var progressTimer = null;
     var progressBusy = false;
     var pollBackoff = 1;
+    var progressToken = '';
     var toastTimer = null;
-    // DSM CGI authenticates every request (popen authenticate.cgi), so progress
-    // polling must be gentle: one combined request only while a job is running,
-    // 30s apart (with exponential backoff on errors), and paused whenever the
-    // page is hidden or closed. Jobs always run in the server backend.
-    var POLL_INTERVAL = 30000;
+    // Progress polls use a short-lived backend token issued after the initial
+    // DSM CGI authentication, so proxy.cgi skips authenticate.cgi per tick.
+    // That lets us show live 2.5s progress without loading DSM's UI.
+    var POLL_INTERVAL = 2500;
 
     function $(id) { return document.getElementById(id); }
 
@@ -71,9 +71,14 @@
         }
     }
 
+    function setProgressToken(d) {
+        if (d && d.progress_token) progressToken = d.progress_token;
+    }
+
     function load() {
         api('/api/admin/config').then(function (r) { return r.json(); }).then(function (d) {
             if (!d.ok) throw new Error(d.error || '加载失败');
+            setProgressToken(d);
             setConn(true, '已连接');
             fill(d.settings);
             // d.settings is the Settings object (no public_page field); the download
@@ -140,6 +145,7 @@
             body: JSON.stringify(body)
         }).then(function (r) { return r.json(); }).then(function (d) {
             if (!d.ok) { notify(d.error || '保存失败', false); return; }
+            setProgressToken(d);
             fill(d.settings);
             notify('配置已保存' +
                 (d.restart_required ? '；端口或共享目录已变更，请重启套件' : '') +
@@ -160,6 +166,7 @@
             })
         }).then(function (r) { return r.json(); }).then(function (d) {
             if (!d.ok) { $('sync-btn').disabled = false; notify(d.error || '同步启动失败', false); return; }
+            setProgressToken(d);
             notify('已开始同步官方资源（后台执行，可关闭本页面）');
             updateSync(d.sync, false);
             scheduleProgress(true);
@@ -202,15 +209,25 @@
     function pollProgress() {
         if (progressBusy || document.hidden) return;
         progressBusy = true;
-        // One CGI request for both sync and bake progress; no directory scans.
-        api('/api/admin/progress').then(function (r) { return r.json(); }).then(function (d) {
+        // One lightweight request for both sync and bake progress. With a valid
+        // token proxy.cgi skips DSM's authenticate.cgi, so no directory scans or
+        // DSM auth overhead on every 2.5s tick.
+        var url = '/api/admin/progress' + (progressToken ? '?pt=' + encodeURIComponent(progressToken) : '');
+        api(url).then(function (r) {
+            if (r.status === 401 && progressToken) {
+                progressToken = '';
+                load();
+                throw new Error('progress token expired');
+            }
+            return r.json();
+        }).then(function (d) {
             if (!d.ok) return;
             pollBackoff = 1;
             updateSync(d.sync, true);
             updateBake(d.bake, true);
             scheduleProgress((d.sync && d.sync.running) || (d.bake && d.bake.running));
         }).catch(function () {
-            // A failed poll backs off (30s -> 60s -> 120s) instead of pounding DSM's CGI.
+            // A failed poll backs off (2.5s -> 5s -> 10s) instead of hammering.
             stopProgress();
             pollBackoff = Math.min(pollBackoff * 2, 4);
             progressTimer = setTimeout(pollProgress, POLL_INTERVAL * pollBackoff);
@@ -259,6 +276,7 @@
             body: JSON.stringify({ url: $('apk_bake_url').value.trim() })
         }).then(function (r) { return r.json(); }).then(function (d) {
             if (!d.ok) { notify(d.error || '启动失败', false); return; }
+            setProgressToken(d);
             notify('已开始生成 APK（后台执行，可关闭本页面）' + (d.errors && d.errors.length ? '（' + d.errors.join('；') + '）' : ''));
             updateBake(d.bake, false);
             scheduleProgress(true);

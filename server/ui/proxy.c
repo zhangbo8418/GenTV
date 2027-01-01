@@ -41,6 +41,26 @@ static int is_logged_in(void) {
     return n > 0;
 }
 
+/* Progress polls carry a short-lived backend-issued token in `pt`. The backend
+ * validates it; skipping authenticate.cgi here removes DSM's per-request auth
+ * cost for 2.5s polling. All other endpoints still require a DSM login. */
+static int fast_progress_request(const char *path_info, const char *query) {
+    const char *p;
+    if (!path_info || strcmp(path_info, "/api/admin/progress") != 0) return 0;
+    if (!query || !*query) return 0;
+    p = query;
+    while (*p) {
+        const char *end = strchr(p, '&');
+        size_t len;
+        if (!end) end = p + strlen(p);
+        len = (size_t)(end - p);
+        if (len > 3 && strncmp(p, "pt=", 3) == 0) return 1;
+        if (!*end) break;
+        p = end + 1;
+    }
+    return 0;
+}
+
 static void fail(int status, const char *reason, const char *message) {
     printf("Status: %d %s\r\n", status, reason);
     printf("Content-Type: application/json; charset=utf-8\r\n");
@@ -139,7 +159,7 @@ int main(void) {
 
     if (!method || !*method) method = "GET";
 
-    if (!is_logged_in()) {
+    if (!fast_progress_request(path_info, query) && !is_logged_in()) {
         fail(401, "Unauthorized", "需要登录 DSM 后才能访问管理接口");
         return 0;
     }

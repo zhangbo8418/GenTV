@@ -332,6 +332,16 @@ mod unit {
     }
 
     #[test]
+    fn progress_token_authorizes_fast_polling() {
+        let st = crate::state::AppState::new(crate::config::Config::load(), false);
+        let token = st.issue_progress_token();
+        assert!(token.len() >= 16);
+        assert!(st.valid_progress_token(&token));
+        assert!(!st.valid_progress_token("short"));
+        assert!(!st.valid_progress_token("00000000000000000000000000000000"));
+    }
+
+    #[test]
     fn stream_file_supports_head_range_and_etag() {
         use axum::body::to_bytes;
         use axum::http::{header, HeaderMap, Method, StatusCode};

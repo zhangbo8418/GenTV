@@ -19,9 +19,14 @@ pub fn handle(
 ) -> Option<Response<Body>> {
     if !path.starts_with("/api/admin/") { return None; }
     let settings = st.settings.read().map(|s| s.clone()).unwrap_or_default();
+    // Fast path: progress polls carry a short-lived token issued after DSM CGI
+    // authentication, so proxy.cgi skips authenticate.cgi on every 2.5s tick.
+    let fast_progress = path == "/api/admin/progress"
+        && crate::http::query_pairs(query).get("pt")
+            .map(|t| st.valid_progress_token(t)).unwrap_or(false);
     // The DSM CGI proxy connects from loopback after verifying the DSM login
     // session. Remote callers need the configured admin token (if any).
-    if !is_loopback(peer) {
+    if !fast_progress && !is_loopback(peer) {
         let query_token = crate::http::query_pairs(query).get("token").cloned();
         let token = headers.get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "))
@@ -52,6 +57,7 @@ pub fn handle(
                 },
                 "sync": st.sync.status(),
                 "status": status_payload(&st.cfg, &settings),
+                "progress_token": st.issue_progress_token(),
             });
             Some(json_response(StatusCode::OK, &payload))
         }
@@ -85,6 +91,7 @@ pub fn handle(
             Some(json_response(StatusCode::OK, &json!({
                 "ok": true, "saved": true, "restart_required": restart_required,
                 "settings": next, "bake": job.status(),
+                "progress_token": st.issue_progress_token(),
             })))
         }
         (Method::POST, "/api/admin/sync/start") => {
@@ -105,7 +112,8 @@ pub fn handle(
                 if let Ok(mut guard) = st.settings.write() { *guard = use_settings.clone(); }
             }
             match st.sync.start(st.cfg.clone(), use_settings) {
-                Ok(()) => Some(json_response(StatusCode::OK, &json!({"ok": true, "sync": st.sync.status()}))),
+                Ok(()) => Some(json_response(StatusCode::OK, &json!({"ok": true, "sync": st.sync.status(),
+                    "progress_token": st.issue_progress_token()}))),
                 Err(err) => Some(json_response(StatusCode::BAD_REQUEST, &json!({"ok": false, "error": err}))),
             }
         }
@@ -149,6 +157,7 @@ pub fn handle(
             } else {
                 Some(json_response(StatusCode::OK, &json!({
                     "ok": true, "started": started, "errors": errors, "bake": job.status(),
+                    "progress_token": st.issue_progress_token(),
                 })))
             }
         }
