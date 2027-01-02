@@ -441,6 +441,8 @@ async fn sync_update(
         if job.cancelled() { return Err("同步已取消".into()); }
         let name = task.path.file_name().unwrap().to_string_lossy();
         value[url_key] = json!(format!("{}releases/{name}", cfg.base));
+        // Only the synchronizer owns this URL. Leave hand-maintained and legacy channels intact.
+        value["_gentv_mirror_file"] = json!(name);
         save_json(&cfg.state.join(file), &value)?;
         job.log(format!("{platform} 更新清单已就绪：{name}"));
         return Ok(bytes);

@@ -81,11 +81,6 @@
             setProgressToken(d);
             setConn(true, '已连接');
             fill(d.settings);
-            // d.settings is the Settings object (no public_page field); the download
-            // page link is reported by the status payload.
-            if (d.status && d.status.public_page) {
-                $('public-page-link').href = d.status.public_page;
-            }
             var fp = d.signing.fingerprint;
             $('fingerprint').textContent = fp ? fp.slice(0, 16) + '…' : '未生成';
             $('fingerprint').className = 'badge ' + (fp ? 'ok' : 'err');
@@ -147,8 +142,9 @@
             if (!d.ok) { notify(d.error || '保存失败', false); return; }
             setProgressToken(d);
             fill(d.settings);
+            renderStatus(d.status);
             notify('配置已保存' +
-                (d.restart_required ? '；端口或共享目录已变更，请重启套件' : '') +
+                (d.status && d.status.reload_pending ? '，端口或共享目录正在热加载' : '') +
                 (d.bake && d.bake.running ? '，正在后台更新 APK' : ''));
             updateBake(d.bake, false);
             updateSync(d.sync, false);
@@ -169,6 +165,7 @@
         }).then(function (r) { return r.json(); }).then(function (d) {
             if (!d.ok) { $('sync-btn').disabled = false; notify(d.error || '同步启动失败', false); return; }
             setProgressToken(d);
+            if (d.status) renderStatus(d.status);
             notify('已开始同步官方资源（后台执行，可关闭本页面）');
             updateSync(d.sync, false);
             scheduleProgress(true);
@@ -381,6 +378,15 @@
 
     function renderStatus(s) {
         if (!s) return;
+        if (s.public_page) $('public-page-link').href = s.public_page;
+        var endpoint = $('effective-address');
+        if (endpoint) {
+            var notes = ['对外 API ' + s.api_base, 'APK 目标地址 ' + s.apk_bake_url];
+            if (cfg.public_base_url) notes.push('已指定对外 API，优先于服务器地址');
+            if (cfg.apk_bake_url) notes.push('已单独指定 APK 地址');
+            if (s.reload_pending) notes.push('端口或目录正在热加载，当前监听 ' + s.listen);
+            endpoint.textContent = notes.join(' · ');
+        }
         var rows = [
             ['监听地址', s.listen],
             ['对外 API', s.api_base],

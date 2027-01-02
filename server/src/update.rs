@@ -89,11 +89,28 @@ pub fn load(
         } else if let Some((baked, _)) = cache.open(&Paths::from_cfg(cfg), kind).ok()? {
             baked.manifest()
         } else {
-            read(cfg.state.join(if tv {
+            let mut mirrored = read(cfg.state.join(if tv {
                 "update.json"
             } else {
                 "update-mobile.json"
-            }))?
+            }))?;
+            if let Some(Value::String(name)) =
+                mirrored.as_object_mut()?.remove("_gentv_mirror_file")
+            {
+                if !name.ends_with(".apk")
+                    || !name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                {
+                    return None;
+                }
+                let key = if tv { "url" } else { "apk_url" };
+                mirrored[key] = Value::String(format!(
+                    "{}/releases/{name}",
+                    cfg.base.trim_end_matches('/')
+                ));
+            }
+            mirrored
         };
         if tv {
             sdk_floor(user_agent, selected)

@@ -61,7 +61,8 @@ fn events(st: &AppState, body: &[u8]) -> Result<(), ()> {
         if !crate::analytics::valid_event("gentv_mobile", name, value) { return Err(()); }
         validated.push((id, at, now, version.to_string(), name.to_string(), value.to_string()));
     }
-    let conn = sqlite_conn(&st.cfg.state.join("mobile.sqlite3")).map_err(|_| ())?;
+    let cfg = st.cfg_snapshot();
+    let conn = sqlite_conn(&cfg.state.join("mobile.sqlite3")).map_err(|_| ())?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, occurred INTEGER, received INTEGER, version TEXT, name TEXT, value TEXT);
          CREATE TABLE IF NOT EXISTS totals(day TEXT, version TEXT, name TEXT, value TEXT, count INTEGER, PRIMARY KEY(day,version,name,value));"
@@ -99,7 +100,8 @@ fn feedback(st: &AppState, body: &[u8]) -> Result<(StatusCode, &'static str), ()
             return Err(());
         }
     }
-    let conn = sqlite_conn(&st.cfg.state.join("feedback.sqlite3")).map_err(|_| ())?;
+    let cfg = st.cfg_snapshot();
+    let conn = sqlite_conn(&cfg.state.join("feedback.sqlite3")).map_err(|_| ())?;
     conn.execute_batch("CREATE TABLE IF NOT EXISTS feedback(id TEXT PRIMARY KEY, received INTEGER, payload TEXT)").map_err(|_| ())?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
     conn.execute("DELETE FROM feedback WHERE received < ?1", [now - 30 * 86400]).map_err(|_| ())?;

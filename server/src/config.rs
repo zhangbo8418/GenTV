@@ -1,4 +1,5 @@
 use crate::settings::{Settings, SYNO_PACKAGE_DIR};
+use crate::util::atomic_write;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -98,5 +99,26 @@ impl Config {
     pub fn app_icons_dir(&self) -> PathBuf {
         self.shared_root.as_ref().map(|d| d.join("app-icons"))
             .unwrap_or_else(|| self.state.join("app-icons"))
+    }
+
+    /// Create the directories used by a shared resource root before publishing
+    /// that root as the active runtime configuration.
+    pub fn ensure_resource_dirs(&self) -> std::io::Result<()> {
+        if let Some(root) = &self.shared_root {
+            for dir in ["wallpapers", "extensions", "releases", "app-icons", "extension-mirror", "state"] {
+                std::fs::create_dir_all(root.join(dir))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// DSM's web UI reads this small file to discover the package's current
+    /// HTTP port. A failed write must happen before a listener handover.
+    pub fn publish_ui_port(port: u16) -> std::io::Result<()> {
+        if PathBuf::from(SYNO_PACKAGE_DIR).is_dir() {
+            let file = Settings::canonical_file().with_file_name("ui-port.txt");
+            atomic_write(&file, format!("{port}\n").as_bytes(), 0o644)?;
+        }
+        Ok(())
     }
 }

@@ -69,7 +69,7 @@ fn sized_response(
 fn local_apk_file(st: &AppState, paths: &Paths, kind: ApkKind) -> Option<(PathBuf, bool)> {
     let baked = paths.output(kind);
     if baked.is_file() { return Some((baked, true)); }
-    let releases = st.cfg.releases_dir();
+    let releases = st.cfg_snapshot().releases_dir();
     let shared = releases.join(kind.download_name());
     if shared.is_file() { return Some((shared, false)); }
     None
@@ -84,7 +84,7 @@ fn apk_download(st: &AppState, kind: ApkKind, method: &Method, headers: &HeaderM
         out.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         return out;
     }
-    let paths = Paths::from_cfg(&st.cfg);
+    let paths = Paths::from_cfg(&st.cfg_snapshot());
     let Some((file, _)) = local_apk_file(st, &paths, kind) else {
         return empty(StatusCode::NOT_FOUND);
     };
@@ -127,7 +127,8 @@ fn apk_state(st: &AppState, paths: &Paths, kind: ApkKind) -> Value {
 
 fn info(st: &AppState) -> Value {
     let settings = st.settings.read().map(|s| s.clone()).unwrap_or_default();
-    let paths = Paths::from_cfg(&st.cfg);
+    let cfg = st.cfg_snapshot();
+    let paths = Paths::from_cfg(&cfg);
     let external = settings.apk_download_base();
 
     json!({
@@ -142,8 +143,8 @@ fn info(st: &AppState) -> Value {
             "download_base": external.unwrap_or_default(),
         },
         "resources": {
-            "wallpapers": count_files(&st.cfg.media),
-            "extensions": count_files(&st.cfg.extensions),
+            "wallpapers": count_files(&cfg.media),
+            "extensions": count_files(&cfg.extensions),
         },
         "external_resource_url": settings.external_resource_url,
         "public_page": public_page_url(&settings),

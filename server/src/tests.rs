@@ -271,6 +271,72 @@ mod unit {
     }
 
     #[test]
+    fn runtime_configuration_switches_without_rebuilding_state() {
+        let root = temp_dir("runtime-config");
+        let initial = cfg(&root);
+        let st = crate::state::AppState::new(initial.clone(), Default::default(), false);
+        let next_root = root.join("new-shared");
+        let mut next = initial.clone();
+        next.shared_root = Some(next_root.clone());
+        next.media = next_root.join("wallpapers");
+        next.extensions = next_root.join("extensions");
+        next.state = next_root.join("state");
+        next.ensure_resource_dirs().unwrap();
+        st.apply_cfg(next.clone());
+        assert_eq!(st.cfg_snapshot().shared_root, Some(next_root));
+        assert_eq!(st.cfg_snapshot().state, next.state);
+        assert_eq!(st.cfg_snapshot().media, next.media);
+    }
+
+    #[tokio::test]
+    async fn listener_loop_accepts_a_reload_command() {
+        let old = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let replacement = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        replacement.set_nonblocking(true).unwrap();
+        let replacement_port = replacement.local_addr().unwrap().port();
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let rx = std::sync::Arc::new(tokio::sync::Mutex::new(rx));
+        let task = tokio::spawn(crate::serve_until_reload(old, axum::Router::new(), rx));
+        tx.send(crate::state::ReloadCommand {
+            listener: replacement,
+            cfg: {
+                let mut cfg = cfg(&temp_dir("reload-command"));
+                cfg.port = replacement_port;
+                cfg
+            },
+        }).await.unwrap();
+        let command = tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await.unwrap().unwrap().unwrap();
+        assert_eq!(command.listener.local_addr().unwrap().port(), replacement_port);
+    }
+
+    #[test]
+    fn external_resource_redirect_returns_upstream_location() {
+        use axum::http::{header, StatusCode};
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 1024];
+            let size = stream.read(&mut request).unwrap();
+            stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: /signed/pet-tea-bear.mp4\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            request[..size].to_vec()
+        });
+        let response = crate::http::external_redirect(format!(
+            "http://{addr}/d/FilmRepos/GenTV/wallpapers/pet-tea-bear.mp4"
+        ));
+        assert_eq!(response.status(), StatusCode::FOUND);
+        assert_eq!(
+            response.headers()[header::LOCATION],
+            format!("http://{addr}/signed/pet-tea-bear.mp4")
+        );
+        let request = worker.join().unwrap();
+        assert!(String::from_utf8_lossy(&request)
+            .contains("GET /d/FilmRepos/GenTV/wallpapers/pet-tea-bear.mp4 HTTP/1.1"));
+    }
+
+    #[test]
     fn failed_health_check_records_failure_and_returns_error() {
         let cfg = cfg(&temp_dir("health"));
         assert!(crate::ops::health(&cfg).is_err());
@@ -381,6 +447,30 @@ mod unit {
         assert_eq!(body["status"], "ok");
         assert_eq!(body["api_base"], "http://192.168.1.10:18765/tv/");
         assert!(body["version"].as_str().map(|v| !v.is_empty()).unwrap_or(false));
+    }
+
+    #[test]
+    fn external_redirect_location_accepts_absolute_and_relative_http_urls() {
+        assert_eq!(
+            crate::http::resolve_redirect_location(
+                "http://192.168.31.4:5244/d/FilmRepos/GenTV/wallpapers/loop.mp4",
+                "https://cdn.example.test/signed/loop.mp4?token=abc"
+            ).as_deref(),
+            Some("https://cdn.example.test/signed/loop.mp4?token=abc")
+        );
+        assert_eq!(
+            crate::http::resolve_redirect_location(
+                "http://192.168.31.4:5244/d/FilmRepos/GenTV/wallpapers/loop.mp4",
+                "/signed/loop.mp4"
+            ).as_deref(),
+            Some("http://192.168.31.4:5244/signed/loop.mp4")
+        );
+        assert!(crate::http::resolve_redirect_location(
+            "http://192.168.31.4:5244/d/FilmRepos/GenTV/loop.mp4", "file:///tmp/loop.mp4"
+        ).is_none());
+        assert!(crate::http::resolve_redirect_location(
+            "http://192.168.31.4:5244/d/FilmRepos/GenTV/loop.mp4", ""
+        ).is_none());
     }
 
     #[test]

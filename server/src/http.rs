@@ -6,6 +6,7 @@ use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode, U
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 pub async fn dispatch(
     State(st): State<Arc<AppState>>,
@@ -44,7 +45,8 @@ fn handle(
     if path == "/tv/location" {
         if method != Method::GET { return method_not_allowed("GET"); }
         if st.rate.limited("location", headers, peer) { return too_many_requests(); }
-        let key = st.cfg.amap_key.clone();
+        let cfg = st.cfg_snapshot();
+        let key = cfg.amap_key.clone();
         if key.is_empty() {
             return json_response(StatusCode::SERVICE_UNAVAILABLE, &json!({"error": "location_not_configured"}));
         }
@@ -62,7 +64,8 @@ fn handle(
         let Ok(value) = serde_json::from_slice::<Value>(body) else { return empty(StatusCode::BAD_REQUEST); };
         if body.len() > 1024 { return empty(StatusCode::BAD_REQUEST); }
         let Some((version, seconds)) = crate::stats::valid_event(&value) else { return empty(StatusCode::BAD_REQUEST); };
-        return match crate::stats::record_session(&st.cfg.state, version, seconds) {
+        let cfg = st.cfg_snapshot();
+        return match crate::stats::record_session(&cfg.state, version, seconds) {
             Ok(()) => {
                 let mut out = empty(StatusCode::NO_CONTENT);
                 out.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -74,7 +77,7 @@ fn handle(
     if method != Method::GET && method != Method::HEAD { return method_not_allowed("GET, HEAD"); }
 
     let settings = st.settings.read().map(|s| s.clone()).unwrap_or_default();
-    let mut cfg = st.cfg.clone();
+    let mut cfg = st.cfg_snapshot();
     cfg.base = settings.public_base_url();
     let now = now_sec();
 
@@ -87,6 +90,7 @@ fn handle(
         }
         "/tv/update" => {
             let platform = query_pairs(query).get("platform").cloned().unwrap_or_else(|| "mobile".into());
+            cfg.base = settings.api_base();
             match crate::update::load(&cfg, &platform, agent, &st.baked) {
                 Some(body) => (body, "application/json; charset=utf-8", "no-cache", true),
                 None => return empty(StatusCode::SERVICE_UNAVAILABLE),
@@ -112,7 +116,7 @@ fn handle(
             "application/json; charset=utf-8", "public, max-age=3600", false),
         _ if path.starts_with("/tv/extensions/") => {
             let name = &path["/tv/extensions/".len()..];
-            if let Some(target) = settings.external_redirect_at("extensions", name, now) { return redirect(target); }
+            if let Some(target) = settings.external_redirect_at("extensions", name, now) { return external_redirect(target); }
             let Some(file) = crate::extensions::image_file(name, &cfg.extensions_root(), &cfg.mirror_dir()) else {
                 return empty(StatusCode::NOT_FOUND);
             };
@@ -136,8 +140,8 @@ fn handle(
             }
             // Other packages follow the same APK download address as the public
             // download page: external base (302) first, then the resource 302, then local.
-            if let Some(target) = settings.apk_download_redirect_at(name, now) { return redirect(target); }
-            if let Some(target) = settings.external_redirect_at("releases", name, now) { return redirect(target); }
+            if let Some(target) = settings.apk_download_redirect_at(name, now) { return external_redirect(target); }
+            if let Some(target) = settings.external_redirect_at("releases", name, now) { return external_redirect(target); }
             if !crate::util::path_safe_name(name) { return empty(StatusCode::NOT_FOUND); }
             let file = cfg.releases_dir().join(name);
             return crate::util::stream_file(&file, "application/vnd.android.package-archive",
@@ -146,7 +150,7 @@ fn handle(
         }
         _ if path.starts_with("/tv/app-icons/") => {
             let name = &path["/tv/app-icons/".len()..];
-            if let Some(target) = settings.external_redirect_at("app-icons", name, now) { return redirect(target); }
+            if let Some(target) = settings.external_redirect_at("app-icons", name, now) { return external_redirect(target); }
             let Some(file) = crate::app_icons::image_file(&cfg, name) else { return empty(StatusCode::NOT_FOUND); };
             return crate::util::stream_file(&file, crate::app_icons::content_type(name),
                 "public, max-age=31536000, immutable", headers, method, crate::app_icons::MAX_IMAGE_BYTES as u64)
@@ -154,7 +158,7 @@ fn handle(
         }
         _ if path.starts_with("/tv/wallpapers/") => {
             let name = &path["/tv/wallpapers/".len()..];
-            if let Some(target) = settings.external_redirect_at("wallpapers", name, now) { return redirect(target); }
+            if let Some(target) = settings.external_redirect_at("wallpapers", name, now) { return external_redirect(target); }
             let Some((file, limit)) = crate::wallpaper::serve_file_path(&cfg, name) else {
                 return empty(StatusCode::NOT_FOUND);
             };
@@ -166,7 +170,7 @@ fn handle(
             let rest = path.strip_prefix("/external/").or_else(|| path.strip_prefix("/alist/")).unwrap_or("");
             let Some((subdir, name)) = rest.trim_start_matches('/').rsplit_once('/') else { return empty(StatusCode::NOT_FOUND); };
             let Some(target) = settings.external_redirect_at(subdir, name, now) else { return empty(StatusCode::NOT_FOUND); };
-            return redirect(target);
+            return external_redirect(target);
         }
         _ => return empty(StatusCode::NOT_FOUND),
     };
@@ -194,7 +198,54 @@ pub(crate) fn health_value(base: &str) -> Value {
 }
 
 fn redirect(location: String) -> Response<Body> {
-    let mut out = empty(StatusCode::FOUND);
+    redirect_with_status(location, StatusCode::FOUND)
+}
+
+/// Resolve one upstream redirect before returning it to the client.
+///
+/// Alist's `/d/...` endpoint usually answers with a short-lived signed URL in
+/// `Location`. Returning that URL directly matches tvbox-repo and avoids making
+/// clients perform a second redirect through the GenTV server. The request is
+/// deliberately made with redirect following disabled. If the upstream is
+/// unavailable or does not return a redirect, keep the configured URL as a
+/// fallback so external resources remain usable with ordinary HTTP clients.
+pub(crate) fn external_redirect(location: String) -> Response<Body> {
+    let fallback = location.clone();
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build();
+    let Some(client) = client.ok() else { return redirect(fallback); };
+    let Ok(upstream) = client.get(&location).send() else { return redirect(fallback); };
+    let status = upstream.status();
+    if !(300..400).contains(&status.as_u16()) {
+        return redirect(fallback);
+    }
+    let Some(raw) = upstream.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()) else {
+        return redirect(fallback);
+    };
+    let target = resolve_redirect_location(&location, raw).unwrap_or(fallback);
+    let status = StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::FOUND);
+    redirect_with_status(target, status)
+}
+
+/// Turn an upstream Location into an absolute HTTP(S) URL. Alist normally
+/// emits an absolute URL, but relative locations are valid HTTP and occur with
+/// reverse proxies. Reject non-HTTP schemes so an external resource setting
+/// cannot make the server emit `file:`, `javascript:` or another unsafe URL.
+pub(crate) fn resolve_redirect_location(base: &str, raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() { return None; }
+    let base = url::Url::parse(base).ok()?;
+    let target = base.join(raw).ok()?;
+    if !matches!(target.scheme(), "http" | "https") || target.host_str().is_none() {
+        return None;
+    }
+    Some(target.to_string())
+}
+
+fn redirect_with_status(location: String, status: StatusCode) -> Response<Body> {
+    let mut out = empty(status);
     out.headers_mut().insert(header::LOCATION, HeaderValue::from_str(&location).unwrap_or(HeaderValue::from_static("")));
     out.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     out

@@ -64,7 +64,8 @@
                 <section class="tab active" id="tab-server">
                     <div class="card">
                         <h3>监听与对外地址</h3>
-                        <p class="desc">这些信息决定电视端如何访问本服务，也会写入生成的 APK。</p>
+                        <p class="desc">保存后，对外地址和下载页链接会立即更新。端口和目录变更须重启套件。已安装的应用保留原地址，请在生成完成后用同一签名的新 APK 覆盖安装。</p>
+                        <p class="desc" id="effective-address" aria-live="polite"></p>
                         <div class="field">
                             <label for="protocol">协议</label>
                             <div>
@@ -86,7 +87,7 @@
                             <label for="host">服务器地址</label>
                             <div>
                                 <input id="host" placeholder="192.168.1.10 或 gentv.example.com">
-                                <div class="hint">电视可访问的地址，不含协议和端口。</div>
+                                <div class="hint">电视可访问的地址，不含协议和端口。若希望修改此项时同步更新对外 API 和 APK 地址，请将两个可选的地址覆盖项留空。</div>
                             </div>
                         </div>
                         <div class="field">
@@ -107,7 +108,7 @@
                             <label for="data_dir">共享资源目录</label>
                             <div>
                                 <input id="data_dir" placeholder="/var/packages/GenTVServer/shares/GenTV">
-                                <div class="hint">群晖套件默认使用共享文件夹 GenTV：<code>/var/packages/GenTVServer/shares/GenTV</code>（DSM 会在文件管理器中显示为共享文件夹 GenTV）。目录结构：<code>wallpapers/</code>、<code>extensions/</code>、<code>releases/</code>、<code>app-icons/</code>、<code>state/</code>。改动后需重启套件生效，也可以直接手动把资源放进去。</div>
+                                <div class="hint">群晖套件默认使用共享文件夹 GenTV：<code>/var/packages/GenTVServer/shares/GenTV</code>（DSM 会在文件管理器中显示为共享文件夹 GenTV）。目录结构：<code>wallpapers/</code>、<code>extensions/</code>、<code>releases/</code>、<code>app-icons/</code>、<code>state/</code>。保存后服务会在线切换目录，也可以直接手动把资源放进去。</div>
                             </div>
                         </div>
                         <div class="actions">

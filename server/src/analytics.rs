@@ -11,7 +11,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::Duration;
 use std::sync::LazyLock;
@@ -183,6 +183,7 @@ fn device_secret(state: &Path) -> Result<Vec<u8>, ()> {
 pub enum IngestError { Signature, BadRequest, Unavailable }
 
 pub fn ingest(st: &AppState, headers: &HeaderMap, raw: &[u8]) -> Result<(), IngestError> {
+    let cfg = st.cfg_snapshot();
     if raw.is_empty() || raw.len() > 65536 { return Err(IngestError::BadRequest); }
     let batch: Value = serde_json::from_slice(raw).map_err(|_| IngestError::BadRequest)?;
     let obj = batch.as_object().ok_or(IngestError::BadRequest)?;
@@ -190,7 +191,7 @@ pub fn ingest(st: &AppState, headers: &HeaderMap, raw: &[u8]) -> Result<(), Inge
     let claimed = obj.get("traffic").and_then(Value::as_str).ok_or(IngestError::BadRequest)?;
     if !APPS.contains(&app) || !matches!(claimed, "production" | "test") { return Err(IngestError::BadRequest); }
     let signature = headers.get("x-gentv-analytics-signature").and_then(|v| v.to_str().ok()).unwrap_or("");
-    let traffic = resolve_traffic(&st.cfg, app, claimed, raw, signature).map_err(|_| IngestError::Signature)?;
+    let traffic = resolve_traffic(&cfg, app, claimed, raw, signature).map_err(|_| IngestError::Signature)?;
     let schema = obj.get("schema_version").and_then(Value::as_i64).ok_or(IngestError::BadRequest)?;
     let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
     keys.sort();
@@ -236,16 +237,16 @@ pub fn ingest(st: &AppState, headers: &HeaderMap, raw: &[u8]) -> Result<(), Inge
             || (seconds > 0 && !matches!(name, "heartbeat" | "session_duration")) { return Err(IngestError::BadRequest); }
         validated.push(json!([eid, at, seq, name, value, seconds]));
     }
-    ensure_db_ready(&st.cfg.state.join("analytics.sqlite3")).map_err(|_| IngestError::Unavailable)?;
+    ensure_db_ready(&cfg.state.join("analytics.sqlite3")).map_err(|_| IngestError::Unavailable)?;
     let device = if mac.is_empty() { String::new() } else {
-        let secret = device_secret(&st.cfg.state).map_err(|_| IngestError::Unavailable)?;
+        let secret = device_secret(&cfg.state).map_err(|_| IngestError::Unavailable)?;
         let mut signer = Hmac::<Sha256>::new_from_slice(&secret).map_err(|_| IngestError::Unavailable)?;
         signer.update(format!("{app}:{mac}").as_bytes());
         hex::encode(signer.finalize().into_bytes())
     };
     let record = json!({"a": app, "t": traffic, "v": version, "k": sdk, "i": install,
         "s": session, "d": device, "n": now, "e": validated});
-    append_spool(&st.cfg, &record).map_err(|_| IngestError::Unavailable)?;
+    append_spool(&cfg, &record).map_err(|_| IngestError::Unavailable)?;
     st.kick_flusher();
     Ok(())
 }
@@ -496,12 +497,15 @@ pub struct Flusher {
 }
 
 impl Flusher {
-    pub fn start(cfg: crate::config::Config) -> Self {
+    pub fn start(runtime_cfg: Arc<RwLock<crate::config::Config>>) -> Self {
         let wake = std::sync::Arc::new((Mutex::new(false), std::sync::Condvar::new()));
         let w = wake.clone();
         thread::spawn(move || {
-            let interval = Duration::from_secs_f64(cfg.analytics_flush_interval.max(0.1));
             loop {
+                let cfg = runtime_cfg.read()
+                    .map(|cfg| cfg.clone())
+                    .unwrap_or_else(|poisoned| poisoned.into_inner().clone());
+                let interval = Duration::from_secs_f64(cfg.analytics_flush_interval.max(0.1));
                 let (lock, cvar) = &*w;
                 let mut flag = lock.lock().unwrap_or_else(|e| e.into_inner());
                 if !*flag {

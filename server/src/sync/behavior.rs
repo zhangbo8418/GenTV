@@ -270,3 +270,43 @@ async fn extension_urls_become_local_files_and_existing_apks_are_reused() {
     assert_eq!((second.bytes, second.errors), (0, 0));
     assert_releases(&base).await;
 }
+
+#[tokio::test]
+async fn saved_addresses_apply_to_existing_mirrors_and_health_without_resync() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Router::new()
+        .route("/tv/releases/tv.apk", get(|| async { TV }))
+        .route(
+            "/tv/extensions",
+            get(|| async { Json(json!({"extensions":[]})) }),
+        );
+    let (st, base) = instance(dir.path(), app).await;
+    start(&st);
+    assert_eq!(wait_for(&st, |s| !s.running).await.errors, 0);
+    assert_releases(&base).await;
+    {
+        let mut s = st.settings.write().unwrap();
+        s.public_base_url = "https://public.example.org/tv/".into();
+        s.apk_bake_url = "https://app.example.org/tv/".into();
+    }
+    for (platform, key) in [("tv", "url"), ("mobile", "apk_url")] {
+        let result: Value = reqwest::get(format!("{base}update?platform={platform}"))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(result[key]
+            .as_str()
+            .unwrap()
+            .starts_with("https://app.example.org/tv/releases/"));
+        assert!(result.get("_gentv_mirror_file").is_none());
+    }
+    let health: Value = reqwest::get(format!("{base}health"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["api_base"], "https://public.example.org/tv/");
+}

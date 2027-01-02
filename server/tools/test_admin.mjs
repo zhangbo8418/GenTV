@@ -70,3 +70,17 @@ test('an expired progress credential retries without overwriting the form', asyn
     assert.ok(ui.requests.at(-1).url.endsWith('/api/admin/progress'));
     assert.equal(ui.fields.host.value, 'edited.example.org');
 });
+
+test('save refreshes status and the download link without a reload', async () => {
+    const ui = await consolePage();
+    ui.fields['effective-address'] = {};
+    const status = { public_page: 'https://new.example.org/', api_base: 'https://new.example.org/tv/',
+        apk_bake_url: 'https://pinned.example.org/tv/', listen: '0.0.0.0:20270', reload_pending: true };
+    await ui.run('saveConfig', { ok: true, status, settings: { public_base_url: status.api_base,
+        apk_bake_url: status.apk_bake_url }, sync: idle, bake: idle });
+    assert.equal(ui.fields['public-page-link'].href, status.public_page);
+    assert.match(ui.fields['status-table'].innerHTML, /new[.]example[.]org/);
+    assert.match(ui.fields['effective-address'].textContent, /pinned[.]example[.]org/);
+    assert.match(ui.fields['effective-address'].textContent, /热加载/);
+    assert.match(ui.fields['effective-address'].textContent, /优先/);
+});

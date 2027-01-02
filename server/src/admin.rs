@@ -1,6 +1,7 @@
 use crate::apk::{self, Paths};
+use crate::config::Config;
 use crate::settings::{self, Settings};
-use crate::state::AppState;
+use crate::state::{AppState, ReloadCommand};
 use crate::util::{empty, response};
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode};
@@ -36,7 +37,8 @@ pub fn handle(
             return Some(json_response(StatusCode::UNAUTHORIZED, &json!({"ok": false, "error": "管理接口仅允许本机访问或需要管理令牌"})));
         }
     }
-    let paths = Paths::from_cfg(&st.cfg);
+    let active_cfg = st.cfg_snapshot();
+    let paths = Paths::from_cfg(&active_cfg);
     let job = &st.bake;
     match (method.clone(), path) {
         (Method::GET, "/api/admin/config") => {
@@ -56,7 +58,7 @@ pub fn handle(
                     "bake": job.status(),
                 },
                 "sync": st.sync.status(),
-                "status": status_payload(&st.cfg, &settings),
+                "status": status_payload(&active_cfg, &settings),
                 "progress_token": st.issue_progress_token(),
             });
             Some(json_response(StatusCode::OK, &payload))
@@ -69,12 +71,13 @@ pub fn handle(
                 Ok(next) => next,
                 Err(response) => return Some(response),
             };
-            let restart_required = next.port != st.cfg.port ||
-                crate::config::Config::resource_root(&next) != st.cfg.shared_root;
+            let active_cfg = st.cfg_snapshot();
+            let paths = Paths::from_cfg(&active_cfg);
             apk::bake_if_configured(&paths, &next, job);
             Some(json_response(StatusCode::OK, &json!({
-                "ok": true, "saved": true, "restart_required": restart_required,
-                "settings": admin_fields(&next), "bake": job.status(), "sync": st.sync.status(),
+                "ok": true, "saved": true,
+                "settings": admin_fields(&next), "status": status_payload(&active_cfg, &next),
+                "bake": job.status(), "sync": st.sync.status(),
                 "progress_token": st.issue_progress_token(),
             })))
         }
@@ -89,8 +92,9 @@ pub fn handle(
                 Ok(next) => next,
                 Err(response) => return Some(response),
             };
-            match st.sync.start(st.cfg.clone(), use_settings) {
+            match st.sync.start(st.cfg_snapshot(), use_settings) {
                 Ok(()) => Some(json_response(StatusCode::OK, &json!({"ok": true, "sync": st.sync.status(),
+                    "status": status_payload(&st.cfg_snapshot(), &st.settings.read().unwrap_or_else(|e| e.into_inner())),
                     "progress_token": st.issue_progress_token()}))),
                 Err(err) => Some(json_response(StatusCode::BAD_REQUEST, &json!({"ok": false, "error": err}))),
             }
@@ -173,7 +177,7 @@ pub fn handle(
             Some(json_response(StatusCode::OK, &json!({"ok": ok, "sample": format!("{url}/wallpapers/loop.mp4"),
                 "message": if ok {"外部资源地址可达"} else {"无法连接外部资源地址，请检查地址"}})))
         }
-        (Method::GET, "/api/admin/status") => Some(json_response(StatusCode::OK, &status_payload(&st.cfg, &settings))),
+        (Method::GET, "/api/admin/status") => Some(json_response(StatusCode::OK, &status_payload(&st.cfg_snapshot(), &settings))),
         _ => Some(json_response(StatusCode::NOT_FOUND, &json!({"ok": false, "error": "unknown endpoint"}))),
     }
 }
@@ -242,11 +246,55 @@ fn update_settings(st: &AppState, incoming: &Value, sync_only: bool) -> Result<S
     let mut current = st.settings.write().map_err(|_| busy())?;
     let next = changed_settings(&current, incoming, sync_only)
         .map_err(|err| json_response(StatusCode::BAD_REQUEST, &json!({"ok": false, "error": err})))?;
-    if !sync_only || next.official_api != current.official_api || next.official_api_2 != current.official_api_2
-        || next.proxy_url != current.proxy_url {
-        next.save_current().map_err(|_| busy())?;
-        *current = next.clone();
+    if sync_only && next.official_api == current.official_api && next.official_api_2 == current.official_api_2
+        && next.proxy_url == current.proxy_url {
+        return Ok(next);
     }
+
+    let active_cfg = st.cfg_snapshot();
+    let next_cfg = Config::from_settings(&next);
+    next_cfg.ensure_resource_dirs().map_err(|err| {
+        json_response(StatusCode::BAD_REQUEST, &json!({"ok": false, "error": format!("无法准备资源目录：{err}")}))
+    })?;
+    let port_changed = next_cfg.port != active_cfg.port;
+    let root_changed = next_cfg.shared_root != active_cfg.shared_root;
+    let mut reload = None;
+
+    if port_changed {
+        let Some(sender) = st.reload_sender() else {
+            return Err(json_response(StatusCode::SERVICE_UNAVAILABLE,
+                &json!({"ok": false, "error": "当前服务未启用端口热切换"})));
+        };
+        let listener = std::net::TcpListener::bind((next_cfg.host.as_str(), next_cfg.port))
+            .map_err(|err| json_response(StatusCode::BAD_REQUEST,
+                &json!({"ok": false, "error": format!("新端口不可用：{err}")})))?;
+        listener.set_nonblocking(true).map_err(|err| json_response(StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({"ok": false, "error": format!("无法准备新监听器：{err}")})))?;
+        Config::publish_ui_port(next_cfg.port).map_err(|err| json_response(StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({"ok": false, "error": format!("无法更新 DSM 端口记录：{err}")})))?;
+        reload = Some((sender, ReloadCommand { listener, cfg: next_cfg.clone() }));
+    }
+
+    if let Err(err) = next.save_current() {
+        if port_changed { let _ = Config::publish_ui_port(active_cfg.port); }
+        return Err(json_response(StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({"ok": false, "error": format!("无法保存配置：{err}")})));
+    }
+    if let Some((sender, command)) = reload {
+        if let Err(err) = sender.try_send(command) {
+            let rollback = current.save_current();
+            if port_changed { let _ = Config::publish_ui_port(active_cfg.port); }
+            let detail = if rollback.is_err() { "，且旧配置回滚失败" } else { "" };
+            return Err(json_response(StatusCode::SERVICE_UNAVAILABLE,
+                &json!({"ok": false, "error": format!("无法切换监听器：{err}{detail}")})));
+        }
+        // The server loop applies this snapshot after the old listener has
+        // drained and the new one is ready. This keeps the active status honest
+        // during the handover.
+    } else if root_changed || !sync_only {
+        st.apply_cfg(next_cfg);
+    }
+    *current = next.clone();
     Ok(next)
 }
 
@@ -257,6 +305,8 @@ pub(crate) fn status_payload(cfg: &crate::config::Config, settings: &Settings) -
     json!({
         "ok": true,
         "listen": format!("{}:{}", cfg.host, cfg.port),
+        "restart_required": false,
+        "reload_pending": settings.port != cfg.port || Config::resource_root(settings) != cfg.shared_root,
         "api_base": settings.public_base_url(),
         "api_bases": settings.api_bases(),
         "apk_bake_url": settings.api_base(),

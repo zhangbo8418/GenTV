@@ -194,14 +194,15 @@ pub fn handle(st: &crate::state::AppState, method: &axum::http::Method, path: &s
         out.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
         return out;
     }
+    let cfg = st.cfg_snapshot();
     let (status, payload) = match code {
-        None => match create(&st.cfg, headers, body) {
+        None => match create(&cfg, headers, body) {
             Ok(v) => v,
             Err(StatusCode::FORBIDDEN) => (StatusCode::FORBIDDEN, Some(json!({"error": "owner"}))),
             Err(_) => (StatusCode::BAD_REQUEST, Some(json!({"error": "request"}))),
         },
-        Some(code) if method == axum::http::Method::GET => lookup(&st.cfg.state, &code),
-        Some(code) => delete(&st.cfg.state, &code, headers),
+        Some(code) if method == axum::http::Method::GET => lookup(&cfg.state, &code),
+        Some(code) => delete(&cfg.state, &code, headers),
     };
     reply(status, payload)
 }
