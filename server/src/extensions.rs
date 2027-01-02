@@ -31,9 +31,6 @@ const OPTIONAL_TEXT_LIMITS: &[(&str, usize)] = &[("headline", 40), ("intro", 120
 fn valid_min_sdk(value: Option<&Value>) -> bool {
     matches!(value.and_then(Value::as_i64), Some(n) if (1..=10000).contains(&n))
 }
-fn valid_u64(value: Option<&Value>) -> bool {
-    matches!(value.and_then(Value::as_u64), Some(_))
-}
 
 pub fn content_type(name: &str) -> &'static str {
     match name.rsplit('.').next().unwrap_or("").to_lowercase().as_str() {
@@ -74,14 +71,16 @@ fn mirror_identity(raw: &Value) -> Result<Value, ()> {
         "certificate": certificate(raw)?, "pinned": raw.get("apk").is_some()}))
 }
 
-fn hosted_apk(raw: &Value, base: &str, releases: &Path) -> Result<Option<Value>, ()> {
+fn hosted_apk(raw: &Value, base: &str, releases: Option<&Path>) -> Result<Option<Value>, ()> {
     if !raw.is_object() { return Err(()); }
     let name = raw.get("file").and_then(Value::as_str).filter(|s| APK_NAME.is_match(s)).ok_or(())?;
     let size = raw.get("size").and_then(Value::as_u64).filter(|s| *s > 0 && *s <= MAX_APK_BYTES).ok_or(())?;
     let sha = raw.get("sha256").and_then(Value::as_str).filter(|s| SHA256.is_match(s)).ok_or(())?;
     let version = raw.get("versionName").and_then(Value::as_str).filter(|s| s.len() <= 32).ok_or(())?;
     let code = raw.get("versionCode").and_then(Value::as_i64).filter(|c| *c > 0).ok_or(())?;
-    if regular_size(&releases.join(name)).unwrap_or(0) != size { return Ok(None); }
+    if let Some(dir) = releases {
+        if regular_size(&dir.join(name)).unwrap_or(0) != size { return Ok(None); }
+    }
     let mut apk = json!({"url": join_url(base, &format!("releases/{}", url_quote(name))),
         "fileName": name, "size": size, "sha256": sha, "versionName": version, "versionCode": code});
     if valid_min_sdk(raw.get("minSdk")) { apk["minSdk"] = raw["minSdk"].clone(); }
@@ -106,8 +105,29 @@ fn string_list(entry: &Value, key: &str, max: usize, min_len: usize, max_len: us
     Ok(out)
 }
 
-fn entry(raw: &Value, base: &str, root: &Path, releases: &Path, mirror: &Path,
-         snapshot: &Value, ids_only: bool) -> Result<Value, ()> {
+enum Assets<'a> {
+    Local(&'a Value),
+    External,
+}
+
+fn entry(raw: &Value, cfg: &Config, assets: &Assets<'_>, ids_only: bool) -> Result<Value, ()> {
+    let base = &cfg.base;
+    let mirror = cfg.mirror_dir();
+    let external = matches!(assets, Assets::External);
+    // A static mirror has filenames, not image digests. Use a stable revision of its
+    // entry for cache busting without downloading artwork or exposing signed URLs.
+    let revision = external.then(|| sha256_hex(&crate::util::json_bytes(raw)));
+    let image = |file: &str| -> Option<String> {
+        if !FILE_NAME.is_match(file) { return None; }
+        let hash = if let Some(version) = revision.as_ref() {
+            version.clone()
+        } else {
+            let found = image_file(file, &cfg.extensions, &mirror)?;
+            if ids_only { return Some(String::new()); }
+            sha256_hex(&fs::read(found).ok()?)
+        };
+        Some(format!("{}/extensions/{}?v={}", base.trim_end_matches('/'), url_quote(file), &hash[..16]))
+    };
     let id = raw.get("id").and_then(Value::as_str).filter(|s| ID.is_match(s)).ok_or(())?;
     let package = raw.get("package").and_then(Value::as_str)
         .filter(|s| s.len() <= 120 && PACKAGE.is_match(s)).ok_or(())?;
@@ -118,7 +138,7 @@ fn entry(raw: &Value, base: &str, root: &Path, releases: &Path, mirror: &Path,
     result.insert("source".into(), json!(source));
     for (key, limit) in TEXT_LIMITS {
         let value = text(raw, key, *limit)?;
-        let en = if let Some(en_raw) = raw.get(format!("{key}En")) {
+        let en = if raw.get(format!("{key}En")).is_some() {
             text(raw, &format!("{key}En"), *limit)?
         } else { value.clone() };
         result.insert((*key).into(), json!(value));
@@ -164,16 +184,12 @@ fn entry(raw: &Value, base: &str, root: &Path, releases: &Path, mirror: &Path,
     let mut shot_urls = Vec::new();
     for shot in shots {
         let file = shot.get("file").and_then(Value::as_str).ok_or(())?;
-        let found = image_file(file, root, mirror).ok_or(())?;
+        let url = image(file).ok_or(())?;
         let caption = shot.get("caption").and_then(Value::as_str).unwrap_or("");
         let caption_en = shot.get("captionEn").and_then(Value::as_str).unwrap_or(caption);
         if caption.chars().count() > 60 || caption_en.chars().count() > 80 { return Err(()); }
         if !ids_only {
-            let data = fs::read(&found).unwrap_or_default();
-            let hash = sha256_hex(&data);
-            shot_urls.push(json!({"url": format!("{}/extensions/{}?v={}", base.trim_end_matches('/'),
-                url_quote(&found.file_name().unwrap().to_string_lossy()), &hash[..16]),
-                "caption": caption, "captionEn": caption_en}));
+            shot_urls.push(json!({"url": url, "caption": caption, "captionEn": caption_en}));
         }
     }
     result.insert("screenshots".into(), json!(shot_urls));
@@ -182,18 +198,21 @@ fn entry(raw: &Value, base: &str, root: &Path, releases: &Path, mirror: &Path,
         result.insert("repository".into(), json!({"url": format!("https://github.com/{repo}"), "fullName": repo}));
         Some(repo.to_string())
     } else { None };
-    let certificate = if raw.get("apk").is_some() || repository.is_some() { Some(certificate(raw)?) } else { None };
-    let mut apk = if let Some(pinned) = raw.get("apk") { hosted_apk(pinned, base, releases)? } else { None };
+    // Public directory entries without a downloadable APK may omit the certificate.
+    // A download always requires the pinned SHA-256 and signing certificate.
+    let certificate = if raw.get("apk").is_some() || (!external && repository.is_some()) {
+        Some(certificate(raw)?)
+    } else { None };
+    let mut apk = if let Some(pinned) = raw.get("apk") {
+        let dir = (!external).then(|| cfg.releases_dir());
+        hosted_apk(pinned, base, dir.as_deref())?
+    } else { None };
     if ids_only { return Ok(json!({"id": id, "package": package})); }
     if let Some(icon) = raw.get("icon").and_then(Value::as_str) {
-        if let Some(found) = image_file(icon, root, mirror) {
-            let hash = sha256_hex(&fs::read(&found).unwrap_or_default());
-            result.insert("icon".into(), json!(format!("{}/extensions/{}?v={}", base.trim_end_matches('/'),
-                url_quote(&found.file_name().unwrap().to_string_lossy()), &hash[..16])));
-        }
+        if let Some(url) = image(icon) { result.insert("icon".into(), json!(url)); }
     }
     if let Some(cert) = certificate {
-        if repository.is_some() {
+        if let (Some(_), Assets::Local(snapshot)) = (&repository, assets) {
             let info = snapshot.get(id);
             if let Some(info) = info.and_then(Value::as_object) {
                 if info.get("identity") == Some(&mirror_identity(raw)?) {
@@ -204,17 +223,13 @@ fn entry(raw: &Value, base: &str, root: &Path, releases: &Path, mirror: &Path,
                     }
                     if !result.contains_key("icon") {
                         if let Some(icon) = info.get("icon").and_then(Value::as_str) {
-                            if let Some(found) = image_file(icon, root, mirror) {
-                                let hash = sha256_hex(&fs::read(&found).unwrap_or_default());
-                                result.insert("icon".into(), json!(format!("{}/extensions/{}?v={}", base.trim_end_matches('/'),
-                                    url_quote(&found.file_name().unwrap().to_string_lossy()), &hash[..16])));
-                            }
+                            if let Some(url) = image(icon) { result.insert("icon".into(), json!(url)); }
                         }
                     }
                     if raw.get("apk").is_none() {
                         if let Some(cached) = info.get("apk") {
                             if cached.get("file").and_then(Value::as_str).map(|s| MIRROR_NAME.is_match(s)).unwrap_or(false) {
-                                apk = hosted_apk(cached, base, &mirror.join("apks"))?;
+                                apk = hosted_apk(cached, base, Some(&mirror.join("apks")))?;
                                 if let (Some(apk), Some(at)) = (apk.as_mut(), cached.get("publishedAt")) {
                                     apk["publishedAt"] = at.clone();
                                 }
@@ -246,22 +261,67 @@ pub fn catalog_entries(root: &Path) -> Result<Vec<Value>, ()> {
 
 fn visible_entries(cfg: &Config, user_agent: &str, ids_only: bool) -> Vec<Value> {
     let root = cfg.extensions_root();
-    let releases = cfg.releases_dir();
     let mirror = cfg.mirror_dir();
     let entries = match catalog_entries(&root) { Ok(e) => e, Err(_) => return Vec::new() };
     let snapshot = if ids_only { json!({}) } else { read_snapshot(&mirror, "index.json") };
     let pinned_sdks = if ids_only { json!({}) } else { read_snapshot(&mirror, "pinned-min-sdk.json") };
+    filter_entries(cfg, user_agent, entries, Assets::Local(&snapshot), &pinned_sdks, ids_only)
+        .unwrap_or_default()
+}
+
+pub(crate) fn client_agent(agent: &str) -> &str {
+    if agent.strip_prefix("GenTV/").and_then(host_version).is_some() { agent } else { "GenTV-Catalog/1.0" }
+}
+
+/// Accept both the shared-folder schema and the public wire schema. Only validated
+/// basenames are published under this server's origin. Never dereference entry URLs.
+pub(crate) fn external_manifest(cfg: &Config, agent: &str, doc: &Value) -> Option<Value> {
+    let rows = doc.get("extensions")?.as_array()?;
+    let mut entries = Vec::new();
+    for mut row in rows.iter().take(MAX_ENTRIES).cloned() {
+        let Some(obj) = row.as_object_mut() else { continue };
+        for key in ["homeShows", "tags"] { obj.entry(key).or_insert_with(|| json!([])); }
+        if let Some(full) = row["repository"]["fullName"].as_str() {
+            row["repository"] = json!(full);
+        }
+        if let Some(icon) = row.get("icon").and_then(Value::as_str) {
+            row["icon"] = json!(crate::external::file_name(icon, "extensions").unwrap_or_default());
+        }
+        if let Some(shots) = row.get_mut("screenshots").and_then(Value::as_array_mut) {
+            for shot in shots {
+                if let Some(url) = shot.get("url").and_then(Value::as_str) {
+                    shot["file"] = json!(crate::external::file_name(url, "extensions").unwrap_or_default());
+                }
+            }
+        }
+        if let Some(url) = row["apk"]["url"].as_str() {
+            row["apk"]["file"] = json!(crate::external::file_name(url, "releases").unwrap_or_default());
+        }
+        if let Some(cert) = row["apk"].get("signingCertificateSha256").cloned() {
+            if row.get("signingCertificateSha256").is_some_and(|pin| *pin != cert) { continue; }
+            row["signingCertificateSha256"] = cert;
+        }
+        entries.push(row);
+    }
+    if !rows.is_empty() && entries.is_empty() { return None; }
+    let items = filter_entries(cfg, agent, entries, Assets::External, &Value::Null, false)?;
+    let result = json!({"extensions":items});
+    (crate::util::json_bytes(&result).len() <= MAX_CATALOG_BYTES).then_some(result)
+}
+
+fn filter_entries(cfg: &Config, user_agent: &str, entries: Vec<Value>, assets: Assets<'_>,
+                  pinned_sdks: &Value, ids_only: bool) -> Option<Vec<Value>> {
     let client = user_agent.strip_prefix("GenTV/").and_then(host_version);
     let mut result = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let mut eligible = 0;
     for raw in entries {
-        let minimum = raw.get("minHostVersion").and_then(Value::as_str).and_then(host_version);
-        if let (Some(required), Some(client)) = (minimum, client) {
-            if client < required { continue; }
-        } else if minimum.is_some() {
-            continue;
+        if let Some(minimum) = raw.get("minHostVersion") {
+            let Some(required) = minimum.as_str().and_then(host_version) else { continue; };
+            if client.is_none_or(|v| v < required) { continue; }
         }
-        let Ok(mut item) = entry(&raw, &cfg.base, &root, &releases, &mirror, &snapshot, ids_only) else { continue };
+        eligible += 1;
+        let Ok(mut item) = entry(&raw, cfg, &assets, ids_only) else { continue };
         if !ids_only {
             if raw.get("apk").is_some() {
                 if let Some(apk) = item.get_mut("apk") {
@@ -278,7 +338,7 @@ fn visible_entries(cfg: &Config, user_agent: &str, ids_only: bool) -> Vec<Value>
         seen.insert(id); seen.insert(pkg);
         result.push(item);
     }
-    result
+    (eligible == 0 || !result.is_empty()).then_some(result)
 }
 
 pub fn manifest(cfg: &Config, user_agent: &str) -> Value {

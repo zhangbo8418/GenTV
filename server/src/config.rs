@@ -1,5 +1,4 @@
 use crate::settings::{Settings, SYNO_PACKAGE_DIR};
-use crate::util::atomic_write;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -52,7 +51,7 @@ impl Config {
         let package_var = if on_syno { syno.join("var") } else { here.join("var") };
         let shared = Self::resource_root(settings);
         // Shared folder layout mirrors the official /tv/ resource paths so the same
-        // directory can be published directly through Alist or another 302 target.
+        // resource subdirectories can be shared without exposing private state.
         let media = shared.as_ref().map(|d| d.join("wallpapers"))
             .unwrap_or_else(|| here.join("wallpaper").join("media"));
         let state = shared.as_ref().map(|d| d.join("state"))
@@ -108,16 +107,6 @@ impl Config {
             for dir in ["wallpapers", "extensions", "releases", "app-icons", "extension-mirror", "state"] {
                 std::fs::create_dir_all(root.join(dir))?;
             }
-        }
-        Ok(())
-    }
-
-    /// DSM's web UI reads this small file to discover the package's current
-    /// HTTP port. A failed write must happen before a listener handover.
-    pub fn publish_ui_port(port: u16) -> std::io::Result<()> {
-        if PathBuf::from(SYNO_PACKAGE_DIR).is_dir() {
-            let file = Settings::canonical_file().with_file_name("ui-port.txt");
-            atomic_write(&file, format!("{port}\n").as_bytes(), 0o644)?;
         }
         Ok(())
     }

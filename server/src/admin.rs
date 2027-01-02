@@ -1,7 +1,7 @@
 use crate::apk::{self, Paths};
 use crate::config::Config;
 use crate::settings::{self, Settings};
-use crate::state::{AppState, ReloadCommand};
+use crate::state::{AppState, Runtime};
 use crate::util::{empty, response};
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode};
@@ -19,7 +19,9 @@ pub fn handle(
     headers: &HeaderMap, body: &[u8], peer: &str,
 ) -> Option<Response<Body>> {
     if !path.starts_with("/api/admin/") { return None; }
-    let settings = st.settings.read().map(|s| s.clone()).unwrap_or_default();
+    let _change = (*method == Method::POST && path != "/api/admin/sync/stop")
+        .then(|| st.changes.lock().unwrap_or_else(|e| e.into_inner()));
+    let Runtime { cfg: active_cfg, settings } = st.snapshot();
     // Fast path: progress polls carry a short-lived token issued after DSM CGI
     // authentication, so proxy.cgi skips authenticate.cgi on every 2.5s tick.
     let fast_progress = path == "/api/admin/progress"
@@ -37,26 +39,15 @@ pub fn handle(
             return Some(json_response(StatusCode::UNAUTHORIZED, &json!({"ok": false, "error": "管理接口仅允许本机访问或需要管理令牌"})));
         }
     }
-    let active_cfg = st.cfg_snapshot();
     let paths = Paths::from_cfg(&active_cfg);
     let job = &st.bake;
     match (method.clone(), path) {
         (Method::GET, "/api/admin/config") => {
-            let fp = apk::cert_fingerprint(&paths.cert(&settings)).unwrap_or_default();
             let payload = json!({
                 "ok": true,
                 "settings": admin_fields(&settings),
-                "signing": {
-                    "fingerprint": fp,
-                    "has_keystore": paths.keystore(&settings).is_file(),
-                    "has_apksigner": paths.apksigner.is_file(),
-                },
-                "apk": {
-                    "tv": apk_entry(&paths, &settings, apk::ApkKind::Tv),
-                    "phone": apk_entry(&paths, &settings, apk::ApkKind::Phone),
-                    "download": "/api/admin/apk/download",
-                    "bake": job.status(),
-                },
+                "signing": signing_status(&paths, &settings),
+                "apk": apk_status(st, &paths, &settings),
                 "sync": st.sync.status(),
                 "status": status_payload(&active_cfg, &settings),
                 "progress_token": st.issue_progress_token(),
@@ -67,15 +58,15 @@ pub fn handle(
             let Ok(incoming) = serde_json::from_slice::<Value>(body) else {
                 return Some(json_response(StatusCode::BAD_REQUEST, &json!({"ok": false, "error": "配置 JSON 无效"})));
             };
-            let next = match update_settings(st, &incoming, false) {
+            let Runtime { cfg: active_cfg, settings: next } = match update_settings(st, &incoming, false) {
                 Ok(next) => next,
                 Err(response) => return Some(response),
             };
-            let active_cfg = st.cfg_snapshot();
             let paths = Paths::from_cfg(&active_cfg);
             apk::bake_if_configured(&paths, &next, job);
             Some(json_response(StatusCode::OK, &json!({
                 "ok": true, "saved": true,
+                "signing": signing_status(&paths, &next), "apk": apk_status(st, &paths, &next),
                 "settings": admin_fields(&next), "status": status_payload(&active_cfg, &next),
                 "bake": job.status(), "sync": st.sync.status(),
                 "progress_token": st.issue_progress_token(),
@@ -88,13 +79,13 @@ pub fn handle(
                 };
                 data
             };
-            let use_settings = match update_settings(st, &incoming, true) {
+            let Runtime { cfg, settings } = match update_settings(st, &incoming, true) {
                 Ok(next) => next,
                 Err(response) => return Some(response),
             };
-            match st.sync.start(st.cfg_snapshot(), use_settings) {
+            match st.sync.start(cfg.clone(), settings.clone()) {
                 Ok(()) => Some(json_response(StatusCode::OK, &json!({"ok": true, "sync": st.sync.status(),
-                    "status": status_payload(&st.cfg_snapshot(), &st.settings.read().unwrap_or_else(|e| e.into_inner())),
+                    "status": status_payload(&cfg, &settings),
                     "progress_token": st.issue_progress_token()}))),
                 Err(err) => Some(json_response(StatusCode::BAD_REQUEST, &json!({"ok": false, "error": err}))),
             }
@@ -116,6 +107,9 @@ pub fn handle(
             })))
         }
         (Method::POST, "/api/admin/signing/generate") => {
+            if job.status().running || paths.keystore(&settings).exists() || paths.cert(&settings).exists() {
+                return Some(json_response(StatusCode::CONFLICT, &json!({"ok": false, "error": "已有签名或正在生成 APK，未更改签名密钥"})));
+            }
             match apk::generate_signing(&paths, &settings) {
                 Ok(v) => Some(json_response(StatusCode::OK, &v)),
                 Err(err) => Some(json_response(StatusCode::INTERNAL_SERVER_ERROR, &json!({"ok": false, "error": err}))),
@@ -125,6 +119,9 @@ pub fn handle(
             let mut candidates = settings.clone();
             if let Some(primary) = body_json(body).get("url").and_then(Value::as_str) {
                 candidates.apk_bake_url = primary.trim().into();
+            }
+            if candidates.api_bases() != settings.api_bases() {
+                return Some(json_response(StatusCode::BAD_REQUEST, &json!({"ok":false,"error":"请先保存 APK 地址再生成"})));
             }
             let url = candidates.api_bases().join("\n");
             let mut started = Vec::new();
@@ -145,9 +142,18 @@ pub fn handle(
                 })))
             }
         }
+        (Method::GET, "/api/admin/apk/test") => {
+            if settings.apk_download_roots().is_empty() {
+                return Some(json_response(StatusCode::BAD_REQUEST,
+                    &json!({"ok":false,"error":"请先保存 APK 下载目录"})));
+            }
+            let tv = crate::external::check_apk_directory(&settings, apk::ApkKind::Tv);
+            let phone = crate::external::check_apk_directory(&settings, apk::ApkKind::Phone);
+            Some(json_response(StatusCode::OK, &json!({"ok":tv && phone, "tv":tv, "phone":phone})))
+        }
         (Method::GET, "/api/admin/apk/status") => {
-            let tv = apk_entry(&paths, &settings, apk::ApkKind::Tv);
-            let phone = apk_entry(&paths, &settings, apk::ApkKind::Phone);
+            let tv = apk_entry(st, &paths, &settings, apk::ApkKind::Tv);
+            let phone = apk_entry(st, &paths, &settings, apk::ApkKind::Phone);
             Some(json_response(StatusCode::OK, &json!({
                 "ok": true,
                 "ready": tv["ready"], "size": tv["size"], "baked_url": tv["baked_url"],
@@ -158,8 +164,13 @@ pub fn handle(
         (Method::GET, "/api/admin/apk/download") => {
             let kind = crate::http::query_pairs(query).get("kind")
                 .and_then(|s| apk::ApkKind::parse(s)).unwrap_or(apk::ApkKind::Tv);
-            let file = paths.output(kind);
-            let mut out = crate::util::stream_file(&file, "application/vnd.android.package-archive",
+            if settings.external_downloads() {
+                return Some(crate::external::download(&settings, kind, headers));
+            }
+            let Ok(Some((_, file))) = st.baked.current(&paths, kind, &settings) else {
+                return Some(empty(StatusCode::NOT_FOUND));
+            };
+            let mut out = crate::util::stream_open_file(file, "application/vnd.android.package-archive",
                 "no-store", headers, method, crate::extensions::MAX_APK_BYTES)
                 .unwrap_or_else(|| empty(StatusCode::NOT_FOUND));
             if out.status() == StatusCode::NOT_FOUND { return Some(out); }
@@ -169,15 +180,24 @@ pub fn handle(
             Some(out)
         }
         (Method::GET, "/api/admin/external/test") | (Method::GET, "/api/admin/alist/test") => {
-            let roots = settings.external_roots();
-            let Some(url) = roots.first().cloned() else {
-                return Some(json_response(StatusCode::BAD_REQUEST, &json!({"ok": false, "error": "未设置外部资源地址（当前使用共享目录）"})));
+            if settings.external_roots().is_empty() {
+                return Some(json_response(StatusCode::BAD_REQUEST, &json!({"ok": false, "message": "当前使用本地资源，请先保存外部地址"})));
+            }
+            st.catalogs.clear();
+            let counts = resource_counts(st, &active_cfg, &settings);
+            let ok = counts["wallpapers"].is_number() && counts["extensions"].is_number();
+            let message = if ok {
+                format!("已读取外部目录，壁纸 {} 项，扩展 {} 项", counts["wallpapers"], counts["extensions"])
+            } else {
+                "外部目录读取失败，请检查壁纸索引、扩展清单及访问权限".to_owned()
             };
-            let ok = test_url(&url);
-            Some(json_response(StatusCode::OK, &json!({"ok": ok, "sample": format!("{url}/wallpapers/loop.mp4"),
-                "message": if ok {"外部资源地址可达"} else {"无法连接外部资源地址，请检查地址"}})))
+            Some(json_response(StatusCode::OK, &json!({"ok":ok, "message":message})))
         }
-        (Method::GET, "/api/admin/status") => Some(json_response(StatusCode::OK, &status_payload(&st.cfg_snapshot(), &settings))),
+        (Method::GET, "/api/admin/status") => {
+            let mut status = status_payload(&active_cfg, &settings);
+            status["resources"] = resource_counts(st, &active_cfg, &settings);
+            Some(json_response(StatusCode::OK, &status))
+        },
         _ => Some(json_response(StatusCode::NOT_FOUND, &json!({"ok": false, "error": "unknown endpoint"}))),
     }
 }
@@ -187,17 +207,37 @@ fn is_loopback(peer: &str) -> bool {
     ip == "127.0.0.1" || ip == "::1" || ip.starts_with("127.")
 }
 
-/// Per-kind APK summary for the admin console.
-fn apk_entry(paths: &Paths, settings: &Settings, kind: apk::ApkKind) -> Value {
-    let (ready, size, baked_url) = apk::baked_info(paths, kind);
-    let _ = settings;
+fn signing_status(paths: &Paths, settings: &Settings) -> Value {
+    json!({
+        "fingerprint": apk::cert_fingerprint(&paths.cert(settings)).unwrap_or_default(),
+        "has_keystore": paths.keystore(settings).is_file(),
+        "has_apksigner": paths.apksigner.is_file(),
+    })
+}
+
+fn apk_status(st: &AppState, paths: &Paths, settings: &Settings) -> Value {
+    json!({
+        "tv": apk_entry(st, paths, settings, apk::ApkKind::Tv),
+        "phone": apk_entry(st, paths, settings, apk::ApkKind::Phone),
+        "download": "/api/admin/apk/download",
+        "bake": st.bake.status(),
+    })
+}
+
+fn apk_entry(st: &AppState, paths: &Paths, settings: &Settings, kind: apk::ApkKind) -> Value {
+    let (ready, size, baked_url) = if settings.external_downloads() {
+        (false, 0, String::new())
+    } else {
+        st.baked.info(paths, kind, settings)
+    };
     json!({
         "kind": kind.key(),
         "label": kind.label(),
         "ready": ready,
         "size": size,
         "baked_url": baked_url,
-        "updated_at": apk::baked_updated_at(paths, kind),
+        "external": settings.external_downloads(),
+        "updated_at": if ready { apk::baked_updated_at(paths, kind) } else { 0 },
         "template": paths.template(kind).is_file(),
         "download": format!("/api/admin/apk/download?kind={}", kind.key()),
     })
@@ -240,68 +280,59 @@ pub(crate) fn changed_settings(current: &Settings, incoming: &Value, sync_only: 
     Ok(next)
 }
 
-fn update_settings(st: &AppState, incoming: &Value, sync_only: bool) -> Result<Settings, Response<Body>> {
-    // Serialize read-modify-write so a sync request cannot undo a concurrent form save.
-    let busy = || json_response(StatusCode::INTERNAL_SERVER_ERROR, &json!({"ok": false, "error": "无法保存配置"}));
-    let mut current = st.settings.write().map_err(|_| busy())?;
-    let next = changed_settings(&current, incoming, sync_only)
-        .map_err(|err| json_response(StatusCode::BAD_REQUEST, &json!({"ok": false, "error": err})))?;
-    if sync_only && next.official_api == current.official_api && next.official_api_2 == current.official_api_2
-        && next.proxy_url == current.proxy_url {
-        return Ok(next);
+fn update_settings(st: &AppState, incoming: &Value, sync_only: bool) -> Result<Runtime, Response<Body>> {
+    // The admin mutation lock spans preparation, publication and the job start.
+    let current = st.snapshot();
+    let err = |status, message: String| json_response(status, &json!({"ok": false, "error": message}));
+    let next = changed_settings(&current.settings, incoming, sync_only)
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    if sync_only && next.official_api == current.settings.official_api
+        && next.official_api_2 == current.settings.official_api_2 && next.proxy_url == current.settings.proxy_url {
+        return Ok(current);
     }
 
-    let active_cfg = st.cfg_snapshot();
-    let next_cfg = Config::from_settings(&next);
-    next_cfg.ensure_resource_dirs().map_err(|err| {
-        json_response(StatusCode::BAD_REQUEST, &json!({"ok": false, "error": format!("无法准备资源目录：{err}")}))
-    })?;
-    let port_changed = next_cfg.port != active_cfg.port;
-    let root_changed = next_cfg.shared_root != active_cfg.shared_root;
-    let mut reload = None;
-
-    if port_changed {
-        let Some(sender) = st.reload_sender() else {
-            return Err(json_response(StatusCode::SERVICE_UNAVAILABLE,
-                &json!({"ok": false, "error": "当前服务未启用端口热切换"})));
-        };
-        let listener = std::net::TcpListener::bind((next_cfg.host.as_str(), next_cfg.port))
-            .map_err(|err| json_response(StatusCode::BAD_REQUEST,
-                &json!({"ok": false, "error": format!("新端口不可用：{err}")})))?;
-        listener.set_nonblocking(true).map_err(|err| json_response(StatusCode::INTERNAL_SERVER_ERROR,
-            &json!({"ok": false, "error": format!("无法准备新监听器：{err}")})))?;
-        Config::publish_ui_port(next_cfg.port).map_err(|err| json_response(StatusCode::INTERNAL_SERVER_ERROR,
-            &json!({"ok": false, "error": format!("无法更新 DSM 端口记录：{err}")})))?;
-        reload = Some((sender, ReloadCommand { listener, cfg: next_cfg.clone() }));
+    let cfg = Config::from_settings(&next);
+    let changed_root = cfg.shared_root != current.cfg.shared_root;
+    if changed_root && (st.sync.status().running || st.bake.status().running) {
+        return Err(err(StatusCode::CONFLICT, "请先停止同步或等待 APK 生成结束，再切换共享目录".into()));
+    }
+    let reload = st.reload.as_ref().ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "当前服务未启用配置保存".into()))?;
+    // Reserve capacity and register with Tokio first. No fallible listener work
+    // remains once the settings and DSM discovery file have been committed.
+    let replacement = if cfg.port != current.cfg.port {
+        let permit = reload.listeners.try_reserve().map_err(|_| err(StatusCode::SERVICE_UNAVAILABLE,
+            "无法切换监听器，请稍后重试".into()))?;
+        let listener = crate::bind_listener(&cfg).map_err(|e| err(StatusCode::BAD_REQUEST,
+            format!("新端口不可用：{e}")))?;
+        Some((permit, listener))
+    } else { None };
+    if changed_root {
+        cfg.ensure_resource_dirs().map_err(|e| err(StatusCode::BAD_REQUEST,
+            format!("无法准备资源目录：{e}")))?;
+        tempfile::NamedTempFile::new_in(&cfg.state).map_err(|e| err(StatusCode::BAD_REQUEST,
+            format!("资源状态目录不可写：{e}")))?;
     }
 
-    if let Err(err) = next.save_current() {
-        if port_changed { let _ = Config::publish_ui_port(active_cfg.port); }
-        return Err(json_response(StatusCode::INTERNAL_SERVER_ERROR,
-            &json!({"ok": false, "error": format!("无法保存配置：{err}")})));
+    if replacement.is_some() {
+        reload.publish_port(cfg.port).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,
+            format!("无法更新 DSM 端口记录：{e}")))?;
     }
-    if let Some((sender, command)) = reload {
-        if let Err(err) = sender.try_send(command) {
-            let rollback = current.save_current();
-            if port_changed { let _ = Config::publish_ui_port(active_cfg.port); }
-            let detail = if rollback.is_err() { "，且旧配置回滚失败" } else { "" };
-            return Err(json_response(StatusCode::SERVICE_UNAVAILABLE,
-                &json!({"ok": false, "error": format!("无法切换监听器：{err}{detail}")})));
+    if let Err(e) = next.save(&reload.directory) {
+        if replacement.is_some() && reload.publish_port(current.cfg.port).is_err() {
+            return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "配置保存失败，DSM 端口记录回滚失败".into()));
         }
-        // The server loop applies this snapshot after the old listener has
-        // drained and the new one is ready. This keeps the active status honest
-        // during the handover.
-    } else if root_changed || !sync_only {
-        st.apply_cfg(next_cfg);
+        return Err(err(StatusCode::INTERNAL_SERVER_ERROR, format!("无法保存配置：{e}")));
     }
-    *current = next.clone();
-    Ok(next)
+    st.apply(cfg.clone(), next.clone());
+    if let Some((permit, listener)) = replacement { permit.send(listener); }
+    Ok(Runtime { cfg, settings: next })
 }
 
 fn body_json(body: &[u8]) -> Value { serde_json::from_slice(body).unwrap_or_else(|_| json!({})) }
 
 pub(crate) fn status_payload(cfg: &crate::config::Config, settings: &Settings) -> Value {
-    let (media_files, extension_files) = cached_counts(&cfg.media, &cfg.extensions);
+    let external = !settings.external_resource_url.trim().is_empty();
+    let files = (!external).then(|| cached_counts(&cfg.media, &cfg.extensions));
     json!({
         "ok": true,
         "listen": format!("{}:{}", cfg.host, cfg.port),
@@ -309,6 +340,7 @@ pub(crate) fn status_payload(cfg: &crate::config::Config, settings: &Settings) -
         "reload_pending": settings.port != cfg.port || Config::resource_root(settings) != cfg.shared_root,
         "api_base": settings.public_base_url(),
         "api_bases": settings.api_bases(),
+        "backup_api": settings.backup_api(),
         "apk_bake_url": settings.api_base(),
         "data_dir": cfg.shared_root.as_deref().unwrap_or(Path::new("")),
         "official_api": settings.official_root(),
@@ -319,8 +351,8 @@ pub(crate) fn status_payload(cfg: &crate::config::Config, settings: &Settings) -
         "apk_download_base_url": settings.apk_download_base_url,
         "apk_download_roots": settings.apk_download_roots(),
         "external_resource_sticky_sec": settings.sticky_window_sec(),
-        "media_files": media_files,
-        "extension_files": extension_files,
+        "media_files": files.map(|v| v.0),
+        "extension_files": files.map(|v| v.1),
         "public_page": public_page_url(settings),
         "pid": std::process::id(),
     })
@@ -379,12 +411,14 @@ pub(crate) fn count_files(dir: &Path) -> usize {
     walk(dir, 0)
 }
 
-fn test_url(base: &str) -> bool {
-    if !base.starts_with("http://") && !base.starts_with("https://") { return false; }
-    let client = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(6))
-        .redirect(reqwest::redirect::Policy::none()).build().ok();
-    let Some(client) = client else { return false; };
-    client.get(base).send().map(|r| r.status().as_u16() < 500).unwrap_or(false)
+pub(crate) fn resource_counts(st: &AppState, cfg: &Config, settings: &Settings) -> Value {
+    let agent = concat!("GenTV/", env!("CARGO_PKG_VERSION"));
+    let counts = if settings.external_resource_url.trim().is_empty() {
+        crate::wallpaper::catalog_summary(cfg, crate::extensions::catalog_ids(cfg, agent))
+    } else {
+        st.catalogs.summary(settings, cfg, agent, crate::util::now_sec()).unwrap_or(Value::Null)
+    };
+    json!({"wallpapers":counts["wallpaper_count"],"extensions":counts["extension_count"]})
 }
 
 fn json_response(status: StatusCode, value: &Value) -> Response<Body> {

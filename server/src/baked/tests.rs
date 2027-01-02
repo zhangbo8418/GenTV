@@ -12,11 +12,10 @@ async fn signed_updates_match_downloads_and_embedded_home() {
         PathBuf::from(std::env::var_os("GENTV_TEST_INPUTS").expect("set GENTV_TEST_INPUTS"));
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let settings = Settings {
+    let mut settings = Settings {
         data_dir: root.to_str().unwrap().into(),
         // Deliberately different from the primary actually written to the clients.
         public_base_url: "https://public.example.org/tv/".into(),
-        external_resource_url: "https://cdn.example.org".into(),
         apk_download_base_url: "https://download.example.org".into(),
         ..Default::default()
     };
@@ -26,10 +25,21 @@ async fn signed_updates_match_downloads_and_embedded_home() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/tv/", listener.local_addr().unwrap());
     let urls = format!("{base}\nhttps://backup.example.org/tv/");
+    settings.apk_bake_url = base.clone();
+    settings.public_base_url_2 = "https://backup.example.org/tv/".into();
     let cert = apk::generate_signing(&paths, &settings).unwrap()["fingerprint"].clone();
     let job = BakeJob::default();
     for kind in ApkKind::ALL {
         apk::bake_sync(&paths, &settings, &urls, kind, &job).unwrap();
+    }
+    let cache = Cache::default();
+    let mut changed = settings.clone();
+    changed.public_base_url_2 = "https://different.example.org/tv/".into();
+    for kind in ApkKind::ALL {
+        assert!(cache.info(&paths, kind, &settings).0);
+        assert!(!cache.info(&paths, kind, &changed).0);
+        let platform = if kind == ApkKind::Tv { "tv" } else { "mobile" };
+        assert!(crate::update::load(&cfg, platform, "", &cache, &changed).is_none());
     }
     let tv = fs::read(paths.output(ApkKind::Tv)).unwrap();
     for kind in ApkKind::ALL {

@@ -367,7 +367,7 @@ fn save_json(path: &Path, value: &Value) -> Result<(), String> {
     atomic_write(path, &bytes, 0o644).map_err(|e| format!("写入 {} 失败: {e}", path.display()))
 }
 
-fn update_manifest_contract(platform: &str) -> (&'static str, &'static str, &'static str) {
+pub(crate) fn update_manifest_contract(platform: &str) -> (&'static str, &'static str, &'static str) {
     match platform {
         "tv" => ("update.json", "url", "versionCode"),
         "mobile" => ("update-mobile.json", "apk_url", "version_code"),
@@ -375,8 +375,8 @@ fn update_manifest_contract(platform: &str) -> (&'static str, &'static str, &'st
     }
 }
 
-fn update_task(cfg: &Config, root: &str, platform: &str, value: &Value) -> Option<(DownloadTask, ExpectedApk)> {
-    let (_, url_key, version_key) = update_manifest_contract(platform);
+pub(crate) fn update_metadata(platform: &str, value: &Value, external: bool) -> Option<(u64, String, usize)> {
+    let (_, _, version_key) = update_manifest_contract(platform);
     let tv = platform == "tv";
     let valid_hash = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
     let version = value[version_key].as_u64()?;
@@ -392,10 +392,20 @@ fn update_task(cfg: &Config, root: &str, platform: &str, value: &Value) -> Optio
             || value.get("minSupportedVersionCode").is_some_and(|v| v.as_u64().is_none_or(|n| n > version)) {
             return None;
         }
-    } else if sdk < 26 || value.get("packageName").is_some_and(|p| p != "com.gentv.mobile")
+    } else if sdk < 26 || value.get("packageName").is_some_and(|p|
+        p != "com.gentv.mobile" && !(external && p == "com.gentv.mobile.debug"))
         || !crate::update::numeric_version(version_name) || value["draft"] == true || value["prerelease"] == true {
         return None;
     }
+    if value.get("signingCertificateSha256").is_some_and(|v| !v.as_str().is_some_and(valid_hash)) {
+        return None;
+    }
+    Some((size, hash, limit))
+}
+
+fn update_task(cfg: &Config, root: &str, platform: &str, value: &Value) -> Option<(DownloadTask, ExpectedApk)> {
+    let (_, url_key, _) = update_manifest_contract(platform);
+    let (size, hash, limit) = update_metadata(platform, value, false)?;
     let url = url::Url::parse(root).ok()?.join(value[url_key].as_str()?).ok()?;
     if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() { return None; }
     let name = url.path_segments()?.next_back()?;
@@ -444,6 +454,10 @@ async fn sync_update(
         // Only the synchronizer owns this URL. Leave hand-maintained and legacy channels intact.
         value["_gentv_mirror_file"] = json!(name);
         save_json(&cfg.state.join(file), &value)?;
+        // Publish only the portable manifest. A static mirror never needs state/signing.
+        value.as_object_mut().unwrap().remove("_gentv_mirror_file");
+        value[url_key] = json!(format!("releases/{name}"));
+        save_json(&cfg.releases_dir().join(file), &value)?;
         job.log(format!("{platform} 更新清单已就绪：{name}"));
         return Ok(bytes);
     }
@@ -506,7 +520,6 @@ async fn sync_extensions(
                 out["repository"] = json!(full);
             }
         }
-        out.as_object_mut().map(|m| m.remove("minHostVersion"));
         transformed.push(out);
     }
     download_all(download_client, ext_tasks, "同步扩展资源", 32, 70, counter, job).await;
@@ -578,6 +591,10 @@ async fn sync_all(cfg: &Config, settings: &Settings, job: &SyncJob) -> Result<(u
     }
     download_all(&download_client, tasks, "下载壁纸", 5, 30, &counter, job).await;
     if job.cancelled() { return Err("同步已取消".into()); }
+
+    if let Err(e) = save_json(&cfg.media.join("index.json"), &crate::wallpaper::export_index(cfg)) {
+        if let Ok(mut c) = counter.lock() { c.record(Err(e), job); }
+    }
 
     if let Err(e) = sync_extensions(cfg, &roots, &json_client, &download_client, &counter, job, &mut seen).await {
         if let Ok(mut c) = counter.lock() { c.record(Err(e), job); }

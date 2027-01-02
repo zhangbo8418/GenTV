@@ -5,12 +5,17 @@ mod app_icons;
 mod baked;
 mod config;
 mod extensions;
+mod external;
+#[cfg(test)]
+mod external_catalog_tests;
 mod http;
 mod location;
 mod mobile;
 mod ops;
 mod public;
 mod rate_limit;
+#[cfg(test)]
+mod reload_tests;
 mod report;
 mod share_codes;
 mod settings;
@@ -79,27 +84,39 @@ async fn report_route(
     ops::report(&cfg, auth, uri.path(), uri.query().unwrap_or(""))
 }
 
-async fn serve_until_reload(
-    listener: tokio::net::TcpListener,
+// Bind and register the replacement before any config is published. The socket
+// queues incoming requests even while the DSM port file is being switched.
+fn bind_listener(cfg: &config::Config) -> std::io::Result<tokio::net::TcpListener> {
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    socket.set_reuseaddr(true)?;
+    socket.bind((cfg.host.parse::<std::net::Ipv4Addr>().map_err(std::io::Error::other)?, cfg.port).into())?;
+    socket.listen(1024)
+}
+
+async fn serve(
+    first: tokio::net::TcpListener,
     app: Router,
-    reload_rx: Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<state::ReloadCommand>>>,
-) -> Option<state::ReloadCommand> {
-    let received = Arc::new(tokio::sync::Mutex::new(None));
-    let received_by_shutdown = received.clone();
-    let shutdown = async move {
-        let command = reload_rx.lock().await.recv().await;
-        *received_by_shutdown.lock().await = command;
-    };
-    if let Err(err) = axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown)
-    .await {
-        eprintln!("server stopped: {err}");
+    mut replacements: tokio::sync::mpsc::Receiver<tokio::net::TcpListener>,
+) {
+    let mut listener = first;
+    loop {
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let service = app.clone().into_make_service_with_connect_info::<SocketAddr>();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, service)
+                .with_graceful_shutdown(async { let _ = stopped.await; })
+                .await
+        });
+        let next = replacements.recv().await;
+        let _ = stop.send(());
+        // Old connections drain in their own task. Never wait on a slow download
+        // (or on the POST which requested the change) before serving the new port.
+        let Some(next) = next else {
+            let _ = task.await;
+            return;
+        };
+        listener = next;
     }
-    let command = received.lock().await.take();
-    command
 }
 
 #[tokio::main]
@@ -126,18 +143,16 @@ async fn main() {
     match command {
         Commands::InitSettings { .. } => unreachable!(),
         Commands::Serve => {
-            // Publish the port only after the actual listener is ready. Use the same
-            // resource paths for serving, syncing and reporting throughout this run.
-            let addr: SocketAddr = format!("{}:{}", cfg.host, cfg.port).parse().expect("invalid host/port");
-            let listener = tokio::net::TcpListener::bind(addr).await.expect("cannot bind");
-            cfg.ensure_resource_dirs().unwrap_or_else(|e| {
-                eprintln!("Cannot initialize resource directories: {e}");
-                std::process::exit(1);
-            });
-            config::Config::publish_ui_port(cfg.port).expect("cannot publish DSM port");
-            let (reload_tx, reload_rx) = tokio::sync::mpsc::channel(2);
-            let reload_rx = Arc::new(tokio::sync::Mutex::new(reload_rx));
-            let st = state::AppState::new_with_reload(cfg.clone(), settings.clone(), true, Some(reload_tx));
+            let listener = bind_listener(&cfg).expect("cannot bind");
+            cfg.ensure_resource_dirs().expect("cannot initialize resource directories");
+            let (tx, rx) = tokio::sync::mpsc::channel(2);
+            let reload = state::Reload {
+                listeners: tx,
+                directory: file.parent().expect("settings directory").to_owned(),
+                dsm: std::path::Path::new(settings::SYNO_PACKAGE_DIR).is_dir(),
+            };
+            reload.publish_port(cfg.port).expect("cannot publish DSM port");
+            let st = state::AppState::new_with_reload(cfg.clone(), settings.clone(), true, Some(reload));
             {
                 let paths = apk::Paths::from_cfg(&cfg);
                 apk::bake_if_configured(&paths, &settings, &st.bake);
@@ -147,26 +162,8 @@ async fn main() {
                 .route("/tv/report/export.csv", any(report_route))
                 .fallback(http::dispatch)
                 .with_state(st.clone());
-            eprintln!("gentv-server listening on {addr}, state={}", cfg.state.display());
-            let mut listener = listener;
-            loop {
-                let Some(command) = serve_until_reload(listener, app.clone(), reload_rx.clone()).await else { break; };
-                let next = match tokio::net::TcpListener::from_std(command.listener) {
-                    Ok(listener) => listener,
-                    Err(err) => {
-                        eprintln!("cannot activate reloaded listener: {err}");
-                        break;
-                    }
-                };
-                let next_addr = next.local_addr().ok();
-                if let Err(err) = command.cfg.ensure_resource_dirs() {
-                    eprintln!("cannot initialize reloaded resource directories: {err}");
-                    break;
-                }
-                if let Some(addr) = next_addr { eprintln!("gentv-server reloaded on {addr}"); }
-                st.apply_cfg(command.cfg);
-                listener = next;
-            }
+            eprintln!("gentv-server listening on {}:{}", cfg.host, cfg.port);
+            serve(listener, app, rx).await;
         }
         Commands::Flush => match ops::flush(&cfg) {
             Ok(n) => println!("Flushed {n} analytics events"),

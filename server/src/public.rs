@@ -1,11 +1,12 @@
-use crate::admin::{count_files, public_page_url};
+use crate::admin::public_page_url;
 use crate::apk::{self, ApkKind, Paths};
-use crate::state::AppState;
-use crate::util::{empty, now_sec, response};
+use crate::state::{AppState, Runtime};
+use crate::settings::Settings;
+use crate::config::Config;
+use crate::util::{empty, response};
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode};
 use serde_json::{json, Value};
-use std::path::PathBuf;
 
 const DOWNLOAD_HTML: &str = include_str!("../web/download.html");
 
@@ -64,33 +65,23 @@ fn sized_response(
     out
 }
 
-/// Local APK lookup: the server-baked APK first, then a manually placed file in
-/// the shared folder's `releases/` directory (`gentv-tv.apk` / `gentv-phone.apk`).
-fn local_apk_file(st: &AppState, paths: &Paths, kind: ApkKind) -> Option<(PathBuf, bool)> {
-    let baked = paths.output(kind);
-    if baked.is_file() { return Some((baked, true)); }
-    let releases = st.cfg_snapshot().releases_dir();
-    let shared = releases.join(kind.download_name());
-    if shared.is_file() { return Some((shared, false)); }
-    None
-}
 fn apk_download(st: &AppState, kind: ApkKind, method: &Method, headers: &HeaderMap) -> Response<Body> {
-    let settings = st.settings.read().map(|s| s.clone()).unwrap_or_default();
-    // External 302 mode (same idea as the resource address): sticky target within the window.
-    if let Some(location) = settings.apk_download_redirect_at(kind.download_name(), now_sec()) {
-        let mut out = empty(StatusCode::FOUND);
-        out.headers_mut().insert(header::LOCATION,
-            HeaderValue::from_str(&location).unwrap_or(HeaderValue::from_static("")));
-        out.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        return out;
+    let Runtime { cfg, settings } = st.snapshot();
+    if settings.external_downloads() {
+        return crate::external::download(&settings, kind, headers);
     }
-    let paths = Paths::from_cfg(&st.cfg_snapshot());
-    let Some((file, _)) = local_apk_file(st, &paths, kind) else {
-        return empty(StatusCode::NOT_FOUND);
+    let paths = Paths::from_cfg(&cfg);
+    let download = match st.baked.current(&paths, kind, &settings) {
+        Ok(Some((_, file))) => crate::util::stream_open_file(file, "application/vnd.android.package-archive",
+            "no-store", headers, method, crate::extensions::MAX_APK_BYTES),
+        Ok(None) => {
+            let shared = cfg.releases_dir().join(kind.download_name());
+            crate::util::stream_file(&shared, "application/vnd.android.package-archive",
+                "no-store", headers, method, crate::extensions::MAX_APK_BYTES)
+        }
+        Err(_) => return empty(StatusCode::SERVICE_UNAVAILABLE),
     };
-    let mut out = crate::util::stream_file(&file, "application/vnd.android.package-archive",
-        "no-store", headers, method, crate::extensions::MAX_APK_BYTES)
-        .unwrap_or_else(|| empty(StatusCode::NOT_FOUND));
+    let mut out = download.unwrap_or_else(|| empty(StatusCode::NOT_FOUND));
     if out.status() == StatusCode::NOT_FOUND { return out; }
     let disposition = format!("attachment; filename=\"{}\"", kind.download_name());
     out.headers_mut().insert(header::CONTENT_DISPOSITION,
@@ -98,22 +89,23 @@ fn apk_download(st: &AppState, kind: ApkKind, method: &Method, headers: &HeaderM
     out
 }
 
-fn apk_state(st: &AppState, paths: &Paths, kind: ApkKind) -> Value {
-    let (baked_ready, baked_size, baked_url) = apk::baked_info(paths, kind);
-    let mut ready = baked_ready;
-    let mut size = baked_size;
-    let mut updated_at = apk::baked_updated_at(paths, kind);
-    if !ready {
-        if let Some((file, false)) = local_apk_file(st, paths, kind) {
-            ready = true;
-            size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
-            updated_at = std::fs::metadata(&file).ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or(0);
+fn apk_state(st: &AppState, cfg: &Config, settings: &Settings, kind: ApkKind) -> Value {
+    let paths = Paths::from_cfg(cfg);
+    let (ready, size, baked_url, updated_at) = if settings.external_downloads() {
+        (false, 0, String::new(), 0)
+    } else {
+        let (ready, size, url) = st.baked.info(&paths, kind, settings);
+        let file = cfg.releases_dir().join(kind.download_name());
+        let manual = !paths.output(kind).exists() && file.is_file() && !file.is_symlink();
+        let meta = manual.then(|| std::fs::metadata(file).ok()).flatten();
+        if let Some(m) = meta {
+            let time = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64).unwrap_or(0);
+            (m.len() > 0, m.len(), String::new(), time)
+        } else {
+            (ready, size, url, if ready { apk::baked_updated_at(&paths, kind) } else { 0 })
         }
-    }
+    };
     json!({
         "kind": kind.key(),
         "label": kind.label(),
@@ -126,10 +118,10 @@ fn apk_state(st: &AppState, paths: &Paths, kind: ApkKind) -> Value {
 }
 
 fn info(st: &AppState) -> Value {
-    let settings = st.settings.read().map(|s| s.clone()).unwrap_or_default();
-    let cfg = st.cfg_snapshot();
-    let paths = Paths::from_cfg(&cfg);
-    let external = settings.apk_download_base();
+    let Runtime { settings, mut cfg } = st.snapshot();
+    let external = settings.apk_download_base().or_else(|| settings.external_roots().into_iter().next());
+    cfg.base = settings.public_base_url();
+    let counts = crate::admin::resource_counts(st, &cfg, &settings);
 
     json!({
         "ok": true,
@@ -137,15 +129,12 @@ fn info(st: &AppState) -> Value {
         "version": env!("CARGO_PKG_VERSION"),
         "api_base": settings.public_base_url(),
         "apk": {
-            "tv": apk_state(st, &paths, ApkKind::Tv),
-            "phone": apk_state(st, &paths, ApkKind::Phone),
+            "tv": apk_state(st, &cfg, &settings, ApkKind::Tv),
+            "phone": apk_state(st, &cfg, &settings, ApkKind::Phone),
             "download_mode": if external.is_some() { "302" } else { "local" },
             "download_base": external.unwrap_or_default(),
         },
-        "resources": {
-            "wallpapers": count_files(&cfg.media),
-            "extensions": count_files(&cfg.extensions),
-        },
+        "resources": counts,
         "external_resource_url": settings.external_resource_url,
         "public_page": public_page_url(&settings),
     })

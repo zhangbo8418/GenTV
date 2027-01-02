@@ -21,8 +21,10 @@ pub async fn dispatch(
     let query = uri.query().unwrap_or("").to_string();
     let agent = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let body = body.to_vec();
-    tokio::task::spawn_blocking(move || handle(&st, &method, &path, &query, &headers, &body, &peer, &agent))
-        .await.unwrap_or_else(|_| empty(StatusCode::INTERNAL_SERVER_ERROR))
+    let delivery = crate::external::Delivery::new(&agent, &headers, &method);
+    let response = tokio::task::spawn_blocking(move || handle(&st, &method, &path, &query, &headers, &body, &peer, &agent))
+        .await.unwrap_or_else(|_| empty(StatusCode::INTERNAL_SERVER_ERROR));
+    delivery.finish(response).await
 }
 
 fn handle(
@@ -76,10 +78,45 @@ fn handle(
     }
     if method != Method::GET && method != Method::HEAD { return method_not_allowed("GET, HEAD"); }
 
-    let settings = st.settings.read().map(|s| s.clone()).unwrap_or_default();
-    let mut cfg = st.cfg_snapshot();
+    let crate::state::Runtime { settings, mut cfg } = st.snapshot();
     cfg.base = settings.public_base_url();
     let now = now_sec();
+
+    // Select the source before opening any resource, including a locally baked
+    // release or held/legacy manifest. No external failure enters the local routes.
+    if settings.external_enabled() && !matches!(path, "/tv" | "/tv/" | "/tv/health" | "/tv/ping") {
+        use crate::external::{self, Kind};
+        if headers.contains_key(external::HOP) { return catalog_unavailable(); }
+        let client = crate::extensions::client_agent(agent);
+        if path == "/tv/update" {
+            let params = query_pairs(query);
+            let platform = params.get("platform").map(String::as_str).unwrap_or("mobile");
+            return match external::update(&settings, platform, client) {
+                Some(body) => payload_response(body, "application/json; charset=utf-8", "no-cache", true, headers, method),
+                None => catalog_unavailable(),
+            };
+        }
+        if !matches!(path, "/tv/catalog-summary" | "/tv/extensions" | "/tv/wallpaper" | "/tv/app-icons") {
+            let Some(rest) = path.strip_prefix("/tv/").or_else(|| path.strip_prefix("/external/"))
+                .or_else(|| path.strip_prefix("/alist/")) else { return empty(StatusCode::NOT_FOUND) };
+            let (dir, name) = rest.rsplit_once('/').unwrap_or(("", rest));
+            return external::file(&settings, dir, name, client);
+        }
+        let value = match path {
+            "/tv/catalog-summary" => st.catalogs.summary(&settings, &cfg, agent, now).map(Arc::new),
+            "/tv/extensions" => st.catalogs.get(&settings, &cfg, Kind::Extensions, agent, now),
+            "/tv/app-icons" => st.catalogs.get(&settings, &cfg, Kind::Icons, agent, now),
+            _ => {
+                let gallery = query_pairs(query).get("view").is_some_and(|v| v == "catalog");
+                let kind = if gallery { Kind::Gallery } else { Kind::Rotation };
+                st.catalogs.get(&settings, &cfg, kind, agent, now)
+            }
+        };
+        let Some(value) = value else { return catalog_unavailable() };
+        let vary = matches!(path, "/tv/extensions" | "/tv/catalog-summary");
+        return payload_response(json_bytes(&value), "application/json; charset=utf-8",
+            "private, no-cache", vary, headers, method);
+    }
 
     let (payload, kind, cache, vary): (Vec<u8>, &'static str, &'static str, bool) = match path {
         // Reachability probe for self-hosted deployments: opening
@@ -91,7 +128,7 @@ fn handle(
         "/tv/update" => {
             let platform = query_pairs(query).get("platform").cloned().unwrap_or_else(|| "mobile".into());
             cfg.base = settings.api_base();
-            match crate::update::load(&cfg, &platform, agent, &st.baked) {
+            match crate::update::load(&cfg, &platform, agent, &st.baked, &settings) {
                 Some(body) => (body, "application/json; charset=utf-8", "no-cache", true),
                 None => return empty(StatusCode::SERVICE_UNAVAILABLE),
             }
@@ -114,16 +151,8 @@ fn handle(
         }
         "/tv/app-icons" => (json_bytes(&crate::app_icons::manifest(&cfg)),
             "application/json; charset=utf-8", "public, max-age=3600", false),
-        "/tv/index.json" | "/tv/extension-mirror/index.json" => {
-            let directory = if path == "/tv/index.json" { "" } else { "extension-mirror" };
-            let Some(url) = settings.external_redirect_at(directory, "index.json", now) else {
-                return empty(StatusCode::NOT_FOUND);
-            };
-            return external_redirect(url);
-        }
         _ if path.starts_with("/tv/extensions/") => {
             let name = &path["/tv/extensions/".len()..];
-            if let Some(target) = settings.external_redirect_at("extensions", name, now) { return external_redirect(target); }
             let Some(file) = crate::extensions::image_file(name, &cfg.extensions_root(), &cfg.mirror_dir()) else {
                 return empty(StatusCode::NOT_FOUND);
             };
@@ -139,16 +168,14 @@ fn handle(
                 let Some((key, _)) = suffix.split_once('-') else { return empty(StatusCode::NOT_FOUND); };
                 let Some(kind) = crate::apk::ApkKind::parse(key) else { return empty(StatusCode::NOT_FOUND); };
                 let paths = crate::apk::Paths::from_cfg(&cfg);
-                let Ok(Some((release, file))) = st.baked.open(&paths, kind) else { return empty(StatusCode::NOT_FOUND); };
+                let Ok(Some((release, file))) = st.baked.current(&paths, kind, &settings) else { return empty(StatusCode::NOT_FOUND); };
                 if release.filename() != name { return empty(StatusCode::NOT_FOUND); }
                 return crate::util::stream_open_file(file, "application/vnd.android.package-archive",
                     "no-store", headers, method, crate::extensions::MAX_APK_BYTES)
                     .unwrap_or_else(|| empty(StatusCode::NOT_FOUND));
             }
-            // Other packages follow the same APK download address as the public
-            // download page: external base (302) first, then the resource 302, then local.
+            // A dedicated APK mirror can also be used in local resource mode.
             if let Some(target) = settings.apk_download_redirect_at(name, now) { return external_redirect(target); }
-            if let Some(target) = settings.external_redirect_at("releases", name, now) { return external_redirect(target); }
             if !crate::util::path_safe_name(name) { return empty(StatusCode::NOT_FOUND); }
             let file = cfg.releases_dir().join(name);
             return crate::util::stream_file(&file, "application/vnd.android.package-archive",
@@ -157,7 +184,6 @@ fn handle(
         }
         _ if path.starts_with("/tv/app-icons/") => {
             let name = &path["/tv/app-icons/".len()..];
-            if let Some(target) = settings.external_redirect_at("app-icons", name, now) { return external_redirect(target); }
             let Some(file) = crate::app_icons::image_file(&cfg, name) else { return empty(StatusCode::NOT_FOUND); };
             return crate::util::stream_file(&file, crate::app_icons::content_type(name),
                 "public, max-age=31536000, immutable", headers, method, crate::app_icons::MAX_IMAGE_BYTES as u64)
@@ -165,7 +191,6 @@ fn handle(
         }
         _ if path.starts_with("/tv/wallpapers/") => {
             let name = &path["/tv/wallpapers/".len()..];
-            if let Some(target) = settings.external_redirect_at("wallpapers", name, now) { return external_redirect(target); }
             let Some((file, limit)) = crate::wallpaper::serve_file_path(&cfg, name) else {
                 return empty(StatusCode::NOT_FOUND);
             };
@@ -173,14 +198,17 @@ fn handle(
                 "public, max-age=86400", headers, method, limit)
                 .unwrap_or_else(|| empty(StatusCode::NOT_FOUND));
         }
-        _ if path.starts_with("/external/") || path.starts_with("/alist/") => {
-            let rest = path.strip_prefix("/external/").or_else(|| path.strip_prefix("/alist/")).unwrap_or("");
-            let Some((subdir, name)) = rest.trim_start_matches('/').rsplit_once('/') else { return empty(StatusCode::NOT_FOUND); };
-            let Some(target) = settings.external_redirect_at(subdir, name, now) else { return empty(StatusCode::NOT_FOUND); };
-            return external_redirect(target);
-        }
         _ => return empty(StatusCode::NOT_FOUND),
     };
+    payload_response(payload, kind, cache, vary, headers, method)
+}
+
+fn catalog_unavailable() -> Response<Body> {
+    json_response(StatusCode::SERVICE_UNAVAILABLE, &json!({"error":"external_catalog_unavailable"}))
+}
+
+fn payload_response(payload: Vec<u8>, kind: &'static str, cache: &'static str, vary: bool,
+                    headers: &HeaderMap, method: &Method) -> Response<Body> {
     let mut out = Response::new(Body::empty());
     *out.status_mut() = StatusCode::OK;
     out.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));

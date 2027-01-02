@@ -67,6 +67,7 @@ pub fn load(
     platform: &str,
     user_agent: &str,
     cache: &crate::baked::Cache,
+    settings: &crate::settings::Settings,
 ) -> Option<Vec<u8>> {
     let tv = platform == "tv";
     let kind = if tv { ApkKind::Tv } else { ApkKind::Phone };
@@ -81,12 +82,12 @@ pub fn load(
     // Keep explicitly held/legacy channels. Never fall through to a different
     // signing identity if a baked file exists but cannot be verified.
     let read = |path| serde_json::from_slice::<Value>(&fs::read(path).ok()?).ok();
-    let mut release = if let Some(held) = held {
+    let release = if let Some(held) = held {
         held
     } else {
         let selected = if use_legacy {
             read(legacy)?
-        } else if let Some((baked, _)) = cache.open(&Paths::from_cfg(cfg), kind).ok()? {
+        } else if let Some((baked, _)) = cache.current(&Paths::from_cfg(cfg), kind, settings).ok()? {
             baked.manifest()
         } else {
             let mut mirrored = read(cfg.state.join(if tv {
@@ -118,6 +119,10 @@ pub fn load(
             selected
         }
     };
+    encode(release, platform)
+}
+
+pub(crate) fn encode(mut release: Value, platform: &str) -> Option<Vec<u8>> {
     let mut body = serde_json::to_vec(&release).unwrap_or_default();
     if platform == "tv" && body.len() > MAX_TV_UPDATE_BYTES {
         if let Some(obj) = release.as_object_mut() {
@@ -126,5 +131,5 @@ pub fn load(
             }
         }
     }
-    (!tv || body.len() <= MAX_TV_UPDATE_BYTES).then_some(body)
+    (platform != "tv" || body.len() <= MAX_TV_UPDATE_BYTES).then_some(body)
 }

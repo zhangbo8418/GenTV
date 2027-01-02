@@ -56,13 +56,13 @@ async fn instance(dir: &Path, extra: Router) -> (Arc<AppState>, String) {
             .with_state(st.clone()),
     )
     .await;
-    st.settings.write().unwrap().public_base_url = local.clone();
+    st.runtime.write().unwrap().settings.public_base_url = local.clone();
     (st, local)
 }
 
 fn start(st: &AppState) {
     st.sync
-        .start(st.cfg.clone(), st.settings.read().unwrap().clone())
+        .start(st.cfg_snapshot(), st.snapshot().settings)
         .unwrap();
 }
 
@@ -151,8 +151,9 @@ async fn progress_and_cancel_during_stalled_extension_download() {
     st.sync.cancel();
     let status = wait_for(&st, |s| !s.running).await;
     assert!(status.message.contains("取消"));
-    assert!(!st.cfg.extensions.join("catalog.json").exists());
-    assert_eq!(std::fs::read_dir(st.cfg.releases_dir()).unwrap().count(), 2);
+    assert!(!st.cfg_snapshot().extensions.join("catalog.json").exists());
+    assert_eq!(std::fs::read_dir(st.cfg_snapshot().releases_dir()).unwrap()
+        .filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|ext| ext == "apk")).count(), 2);
 }
 
 #[tokio::test]
@@ -173,10 +174,10 @@ async fn failed_update_retries_and_keeps_last_good_files() {
             get(|| async { Json(json!({"extensions":[]})) }),
         );
     let (st, base) = instance(dir.path(), app).await;
-    let path = st.cfg.state.join("update.json");
+    let path = st.cfg_snapshot().state.join("update.json");
     let old = br#"{"versionCode":55,"url":"releases/tv.apk"}"#;
     atomic_write(&path, old, 0o644).unwrap();
-    let apk = st.cfg.releases_dir().join("tv.apk");
+    let apk = st.cfg_snapshot().releases_dir().join("tv.apk");
     atomic_write(&apk, b"last good", 0o644).unwrap();
     start(&st);
     let status = wait_for(&st, |s| !s.running).await;
@@ -203,11 +204,11 @@ async fn manifest_write_failure_is_reported_without_blocking_phone() {
             get(|| async { Json(json!({"extensions":[]})) }),
         );
     let (st, _) = instance(dir.path(), app).await;
-    std::fs::create_dir_all(st.cfg.state.join("update.json")).unwrap();
+    std::fs::create_dir_all(st.cfg_snapshot().state.join("update.json")).unwrap();
     start(&st);
     let status = wait_for(&st, |s| !s.running).await;
     assert!(status.errors > 0 && status.logs.iter().any(|s| s.contains("update.json")));
-    assert!(st.cfg.state.join("update-mobile.json").is_file());
+    assert!(st.cfg_snapshot().state.join("update-mobile.json").is_file());
 }
 
 #[tokio::test]
@@ -254,7 +255,7 @@ async fn extension_urls_become_local_files_and_existing_apks_are_reused() {
     let (st, base) = instance(dir.path(), app).await;
     start(&st);
     assert_eq!(wait_for(&st, |s| !s.running).await.errors, 0);
-    let body = std::fs::read(st.cfg.extensions.join("catalog.json")).unwrap();
+    let body = std::fs::read(st.cfg_snapshot().extensions.join("catalog.json")).unwrap();
     let catalog: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(catalog["extensions"][0]["apk"]["file"], "sample.apk");
     assert_eq!(
@@ -262,7 +263,7 @@ async fn extension_urls_become_local_files_and_existing_apks_are_reused() {
         "b".repeat(64)
     );
     assert_eq!(
-        std::fs::read(st.cfg.releases_dir().join("sample.apk")).unwrap(),
+        std::fs::read(st.cfg_snapshot().releases_dir().join("sample.apk")).unwrap(),
         b"extension"
     );
     start(&st);
@@ -285,7 +286,8 @@ async fn saved_addresses_apply_to_existing_mirrors_and_health_without_resync() {
     assert_eq!(wait_for(&st, |s| !s.running).await.errors, 0);
     assert_releases(&base).await;
     {
-        let mut s = st.settings.write().unwrap();
+        let mut snapshot = st.runtime.write().unwrap();
+        let s = &mut snapshot.settings;
         s.public_base_url = "https://public.example.org/tv/".into();
         s.apk_bake_url = "https://app.example.org/tv/".into();
     }

@@ -26,10 +26,10 @@ pub struct Settings {
     pub official_api_2: String,
     /// Optional HTTP(S) proxy for outbound sync requests (config file, not env vars).
     pub proxy_url: String,
-    /// Empty = serve from the shared folder; set = 302 redirect to these resource roots
+    /// Empty = serve from the shared folder. Otherwise use only external catalogs and files
     /// (Alist / tvbox-repo style). Multiple roots may be separated by newline, comma or semicolon.
     pub external_resource_url: String,
-    /// Empty = serve the baked APKs (and update packages) from this server; set = 302 redirect
+    /// Optional external download location. In local resource mode this redirects
     /// downloads to `{apk_download_base_url}/gentv-tv.apk`, `.../gentv-phone.apk` and
     /// `.../<release>.apk` for client update packages. Multiple roots supported.
     pub apk_download_base_url: String,
@@ -125,10 +125,6 @@ impl Settings {
         atomic_write(&Self::file(state), &body, 0o600)
     }
 
-    pub fn save_current(&self) -> std::io::Result<()> {
-        self.save(Self::canonical_file().parent().expect("settings directory"))
-    }
-
     /// Ordered API candidates baked into the client APK (primary first, then backup).
     pub fn api_bases(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -178,8 +174,22 @@ impl Settings {
         out
     }
 
+    pub fn external_enabled(&self) -> bool { !self.external_resource_url.trim().is_empty() }
+
+    /// Only the separately configured public API may back up live resources.
+    /// The official sync endpoints are never implicit fallbacks.
+    pub fn backup_api(&self) -> Option<String> {
+        if self.public_base_url_2.trim().is_empty() { return None; }
+        let base = normalize_base(self.public_base_url_2.trim());
+        (base != self.public_base_url() && base != self.api_base()).then_some(base)
+    }
+
     /// Configured external resource roots (newline / comma / semicolon separated).
     pub fn external_roots(&self) -> Vec<String> { split_roots(&self.external_resource_url) }
+
+    pub fn external_downloads(&self) -> bool {
+        self.external_enabled() || !self.apk_download_base_url.trim().is_empty()
+    }
 
     /// Configured external APK download roots.
     pub fn apk_download_roots(&self) -> Vec<String> { split_roots(&self.apk_download_base_url) }
@@ -313,6 +323,15 @@ pub fn validate(s: &Settings) -> Result<(), String> {
                 return Err(format!("{key} 须为有效的 http:// 或 https:// 地址"));
             }
         }
+    }
+    if !s.apk_download_base_url.trim().is_empty() && (s.apk_download_roots().is_empty()
+        || s.apk_download_roots().iter().any(|root| url::Url::parse(root).map_or(true, |url|
+            url.path().to_ascii_lowercase().ends_with(".apk") || url.query().is_some() || url.fragment().is_some()
+            || !url.username().is_empty() || url.password().is_some()))) {
+        return Err("请填写 APK 所在目录的直链，不含文件名、凭据、查询参数和片段".into());
+    }
+    if s.external_enabled() && s.external_roots().is_empty() {
+        return Err("请填写有效的外部资源地址，或清空以使用本地目录".into());
     }
     if s.external_resource_sticky_sec > 86400 {
         return Err("302 粘性窗口不能超过 86400 秒".into());

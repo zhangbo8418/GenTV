@@ -90,7 +90,7 @@ fn images(media: &Path) -> Vec<PathBuf> {
 
 fn pictures(media: &Path) -> Vec<PathBuf> {
     images(media).into_iter()
-        .filter(|p| !p.file_stem().and_then(|s| s.to_str()).unwrap_or("").ends_with(PREVIEW_SUFFIX))
+        .filter(|p| !is_preview(p))
         .take(100).collect()
 }
 
@@ -121,8 +121,21 @@ pub fn is_video(name: &str) -> bool {
 
 pub fn catalog(cfg: &Config) -> Value {
     let media = &cfg.media;
-    let available = images(media);
+    let mut available = images(media);
+    for name in [CAT_VIDEO, AROWANA_VIDEO, AROWANA_VIDEO_PREVIOUS, AROWANA_VIDEO_LEGACY]
+        .into_iter().chain(EXTRA_VIDEOS.iter().map(|v| v.4)) {
+        if available_video(media, name) { available.push(media.join(name)); }
+    }
+    catalog_from_files(media, available)
+}
+
+// Keep titles, grouping and preview selection identical for local files and
+// public Alist directory listings. This function does not access the filesystem.
+fn catalog_from_files(media: &Path, mut available: Vec<PathBuf>) -> Value {
     let available_set: HashSet<PathBuf> = available.iter().cloned().collect();
+    let video = |name: &str| available_set.contains(&media.join(name))
+        && available_set.contains(&media.join(video_preview(name)));
+    available.retain(|p| p.extension().is_some_and(|ext| !ext.eq_ignore_ascii_case("mp4")));
     let reserved = reserved_images();
     let asset = |name: &str| format!("wallpapers/{}", url_quote(name));
     let item = |id: &str, title: &str, en: &str, kind: &str, extra: Vec<(&str, String)>| {
@@ -135,15 +148,15 @@ pub fn catalog(cfg: &Config) -> Value {
         Value::Object(m)
     };
     let mut extras: std::collections::HashMap<&str, Vec<Value>> = std::collections::HashMap::new();
-    for (group, video_id, title, title_en, name) in deployed_extra_videos(media) {
+    for (group, video_id, title, title_en, name) in EXTRA_VIDEOS.iter().copied().filter(|v| video(v.4)) {
         extras.entry(group).or_default().push(item(video_id, title, title_en, "video", vec![
             ("path", asset(name)), ("preview", asset(&video_preview(name)))]));
     }
     let mut pets = Vec::new();
-    if available_video(media, CAT_VIDEO) {
+    if video(CAT_VIDEO) {
         pets.push(item("cat-loop", "小猫", "Kitten", "video", vec![("path", asset(CAT_VIDEO)), ("preview", asset(CAT_PREVIEW))]));
     }
-    if let Some(name) = arowana_video(media) {
+    if let Some(name) = [AROWANA_VIDEO, AROWANA_VIDEO_PREVIOUS, AROWANA_VIDEO_LEGACY].into_iter().find(|n| video(n)) {
         pets.push(item("arowana-loop", "金龙鱼", "Arowana", "video", vec![
             ("path", asset(name)), ("preview", asset(&video_preview(name)))]));
     }
@@ -177,14 +190,6 @@ pub fn catalog(cfg: &Config) -> Value {
     ]})
 }
 
-fn deployed_extra_videos(media: &Path) -> Vec<(&'static str, &'static str, &'static str, &'static str, &'static str)> {
-    EXTRA_VIDEOS.iter().copied().filter(|e| available_video(media, e.4)).collect()
-}
-
-fn arowana_video(media: &Path) -> Option<&'static str> {
-    [AROWANA_VIDEO, AROWANA_VIDEO_PREVIOUS, AROWANA_VIDEO_LEGACY].into_iter().find(|n| available_video(media, n))
-}
-
 pub fn rotation_catalog(cfg: &Config) -> Value {
     let reserved = reserved_images();
     let mut items = Vec::new();
@@ -193,15 +198,19 @@ pub fn rotation_catalog(cfg: &Config) -> Value {
         if reserved.contains(&name) { continue; }
         if let Ok(version) = content_version(&picture) {
             items.push(json!({"id": version, "title": wallpaper_titles(&picture.file_stem().unwrap().to_string_lossy()).0,
-                "url": format!("{}/wallpapers/{}?v={}", cfg.base, url_quote(&name), version)}));
+                "url": format!("{}/wallpapers/{}?v={}", cfg.base.trim_end_matches('/'), url_quote(&name), version)}));
         }
     }
     json!({"wallpapers": items, "intervalSeconds": 120})
 }
 
 pub fn catalog_summary(cfg: &Config, extension_ids: Vec<String>) -> Value {
+    summary_from_catalog(&catalog(cfg), extension_ids)
+}
+
+pub(crate) fn summary_from_catalog(doc: &Value, extension_ids: Vec<String>) -> Value {
     let mut wallpaper_ids = HashSet::new();
-    if let Some(categories) = catalog(cfg).get("categories").and_then(|v| v.as_array()) {
+    if let Some(categories) = doc.get("categories").and_then(|v| v.as_array()) {
         for group in categories {
             for item in group.get("items").and_then(|v| v.as_array()).into_iter().flatten() {
                 if matches!(item.get("kind").and_then(|v| v.as_str()), Some("image") | Some("video")) {
@@ -214,6 +223,101 @@ pub fn catalog_summary(cfg: &Config, extension_ids: Vec<String>) -> Value {
     ids.sort();
     json!({"wallpaper_ids": ids, "wallpaper_count": ids.len(),
         "extension_ids": extension_ids, "extension_count": extension_ids.len()})
+}
+
+/// Portable index for publishing the synchronized directory through static HTTPS.
+pub(crate) fn export_index(cfg: &Config) -> Value {
+    let mut index = catalog(cfg);
+    let mut rotation = rotation_catalog(cfg);
+    if let Some(items) = rotation["wallpapers"].as_array_mut() {
+        for item in items {
+            if let Some(url) = item["url"].as_str() {
+                if let Some((_, path)) = url.rsplit_once("/wallpapers/") {
+                    item["url"] = json!(format!("wallpapers/{path}"));
+                }
+            }
+        }
+    }
+    index["wallpapers"] = rotation["wallpapers"].take();
+    index["intervalSeconds"] = rotation["intervalSeconds"].take();
+    index
+}
+
+/// Older synchronized Alist folders have no index. Only metadata from the
+/// configured public wallpapers folder is used. No local fallback or file probes.
+pub(crate) fn listing_index(list: &Value) -> Option<Value> {
+    let rows = list.get("data")?.get("content")?.as_array()?;
+    let mut files = Vec::new();
+    let mut rotation = Vec::new();
+    let reserved = reserved_images();
+    for row in rows.iter().take(1000) {
+        if row["is_dir"].as_bool() == Some(true) { continue; }
+        let Some(name) = row["name"].as_str().and_then(asset_name) else { continue };
+        let size = row["size"].as_u64().unwrap_or(0);
+        let video = is_video(name);
+        if !video && name.to_ascii_lowercase().ends_with(".mp4") { continue; }
+        if size == 0 || size > if video { MAX_VIDEO_BYTES } else { MAX_BYTES } { continue; }
+        let file = PathBuf::from(name);
+        if !video && !reserved.contains(name) && !is_preview(&file) {
+            let id = sha256_hex(&crate::util::json_bytes(&json!([name,size,row.get("modified")])));
+            let title = wallpaper_titles(file.file_stem()?.to_str()?).0;
+            rotation.push(json!({"id":id, "title":title, "url":format!("wallpapers/{}?v={id}",url_quote(name))}));
+        }
+        files.push(file);
+    }
+    if !rows.is_empty() && files.is_empty() { return None; }
+    files.sort();
+    files.dedup();
+    rotation.truncate(100);
+    let mut index = catalog_from_files(Path::new(""), files);
+    index["wallpapers"] = json!(rotation);
+    index["intervalSeconds"] = json!(120);
+    Some(index)
+}
+
+fn is_preview(path: &Path) -> bool {
+    path.file_stem().is_some_and(|s| s.to_string_lossy().ends_with(PREVIEW_SUFFIX))
+}
+
+fn asset_name(value: &str) -> Option<&str> {
+    let name = crate::external::file_name(value, "wallpapers")?;
+    let lower = name.to_ascii_lowercase();
+    (lower.ends_with(".mp4") || ALLOWED.iter().any(|ext| lower.ends_with(ext))).then_some(name)
+}
+
+pub(crate) fn remote_catalog(doc: &Value) -> Option<Value> {
+    let mut groups = doc.get("categories")?.as_array()?.clone();
+    for group in &mut groups {
+        let items = group.get_mut("items")?.as_array_mut()?;
+        for item in items {
+            if matches!(item["kind"].as_str(), Some("shuffle" | "placeholder")) { continue; }
+            if !matches!(item["kind"].as_str(), Some("image" | "video")) || item["id"].as_str()?.is_empty() {
+                return None;
+            }
+            for key in ["path", "preview"] {
+                if key == "preview" && item.get(key).is_none() { continue; }
+                let file = asset_name(item[key].as_str()?)?;
+                item[key] = json!(format!("wallpapers/{}", url_quote(file)));
+            }
+        }
+    }
+    Some(json!({"categories":groups}))
+}
+
+pub(crate) fn remote_rotation(base: &str, doc: &Value) -> Option<Value> {
+    let mut rows = doc.get("wallpapers")?.as_array()?.clone();
+    rows.truncate(100);
+    for row in &mut rows {
+        for key in ["url", "thumbnailUrl"] {
+            if key == "thumbnailUrl" && row.get(key).is_none() { continue; }
+            let raw = row[key].as_str()?;
+            let file = asset_name(raw)?;
+            let version = crate::external::version(raw).unwrap_or("");
+            let query = if version.is_empty() { String::new() } else { format!("?v={version}") };
+            row[key] = json!(format!("{}/wallpapers/{}{query}", base.trim_end_matches('/'), url_quote(file)));
+        }
+    }
+    Some(json!({"wallpapers":rows,"intervalSeconds":doc["intervalSeconds"].as_u64().unwrap_or(120)}))
 }
 
 pub fn mime_type(name: &str) -> &'static str {

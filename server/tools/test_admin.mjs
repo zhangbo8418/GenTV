@@ -84,3 +84,36 @@ test('save refreshes status and the download link without a reload', async () =>
     assert.match(ui.fields['effective-address'].textContent, /热加载/);
     assert.match(ui.fields['effective-address'].textContent, /优先/);
 });
+
+test('a save switches the displayed source and removes stale local downloads', async () => {
+    const ui = await consolePage();
+    const external_resource_url = 'https://files.example.org/';
+    const backup_api = 'https://second.example.org/tv/';
+    await ui.run('saveConfig', { ok: true, settings: { external_resource_url }, signing: {},
+        status: { external_resource_url, backup_api, api_base: 'https://first.example.org/tv/' },
+        apk: { tv: { external: true }, phone: { external: true } }, sync: idle, bake: idle });
+    assert.match(ui.fields['status-table'].innerHTML, /仅外部资源/);
+    assert.match(ui.fields['effective-address'].textContent, /second[.]example[.]org/);
+    assert.match(ui.fields['download-apk-tv'].textContent, /外部/);
+    assert.match(ui.fields['bake-msg'].textContent, /仅分发外部/);
+    await ui.run('saveConfig', { ok: true, settings: {}, signing: {}, status: {},
+        apk: { tv: { ready: false }, phone: { ready: false } }, sync: idle, bake: idle });
+    assert.equal(ui.fields['download-apk-tv'].style.display, 'none');
+    assert.equal(ui.fields['download-apk-phone'].style.display, 'none');
+    assert.doesNotMatch(ui.fields['status-table'].innerHTML, /仅外部资源/);
+});
+
+test('APK tab saves the download directory and reports missing files individually', async () => {
+    const html = readFileSync(new URL('../ui/index.html', import.meta.url), 'utf8');
+    const tab = html.split('id="tab-apk"')[1].split('</section>')[0];
+    assert.match(tab, /onclick="saveConfig\(\)"/);
+    assert.match(tab, /onclick="testApkDirectory\(\)"/);
+    const ui = await consolePage();
+    const apk_download_base_url = 'https://files.example.org/apk';
+    ui.fields.apk_download_base_url.value = ' ' + apk_download_base_url + ' ';
+    await ui.run('saveConfig', {ok: true, settings: {apk_download_base_url}, sync: idle, bake: idle});
+    assert.equal(JSON.parse(ui.requests.at(-1).options.body).apk_download_base_url, apk_download_base_url);
+    await ui.run('testApkDirectory', {ok:false, tv:true, phone:false});
+    assert.match(ui.requests.at(-1).url, /\/api\/admin\/apk\/test$/);
+    assert.match(ui.fields['apk-directory-result'].textContent, /gentv-tv.apk 可读取.*gentv-phone.apk 缺失/);
+});

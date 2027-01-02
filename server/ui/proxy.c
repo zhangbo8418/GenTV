@@ -1,8 +1,8 @@
 /*
  * GenTVServer DSM CGI reverse proxy.
  *
- * Verifies the DSM login session, reads the Rust backend port from port.txt
- * (written by start-stop-status on service start) and forwards the request to
+ * Verifies the DSM login session, reads the active backend port from ui-port.txt
+ * (published on startup and each successful port change) and forwards the request to
  * 127.0.0.1:<port>. Responses are streamed back binary-safely so APK downloads
  * also work through the DSM webman iframe.
  */

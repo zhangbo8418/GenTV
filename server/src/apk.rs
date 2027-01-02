@@ -227,8 +227,8 @@ impl BakeJob {
             let mut guard = self.0.lock().map_err(|_| "任务状态不可用".to_string())?;
             if guard.status.running {
                 let same_running = guard.status.kind == kind.key() && guard.status.url == url;
-                if same_running { return Ok(()); }
                 guard.queue.retain(|q| q.kind != kind);
+                if same_running { return Ok(()); }
                 guard.queue.push(QueuedBake { paths, settings, url, kind });
                 guard.status.message = format!("{}排队中，当前任务结束后自动开始…", kind.label());
                 return Ok(());
@@ -609,9 +609,11 @@ pub fn normalize_baked_urls(raw: &str) -> Result<String, String> {
 /// Silent startup bake so the downloadable APKs match the saved server addresses.
 /// A rebuilt template (new SPK with client fixes) also triggers a re-bake.
 pub fn bake_if_configured(paths: &Paths, settings: &Settings, job: &BakeJob) {
-    if !paths.keystore(settings).is_file() { return; }
+    if settings.external_enabled() || !paths.keystore(settings).is_file() { return; }
     let Ok(url) = normalize_baked_urls(&settings.api_bases().join("\n")) else { return; };
-    let mut refresh_phone = false;
+    // A quick A -> B -> A save must also supersede B if A is still on disk.
+    let status = job.status();
+    let mut refresh_phone = status.running && status.url != url;
     for kind in ApkKind::ALL {
         if !paths.can_bake(settings, kind) { continue; }
         let (ready, _, prev) = baked_info(paths, kind);

@@ -155,18 +155,27 @@ pub fn sync(cfg: &Config) -> Result<Value, ()> {
 }
 
 pub fn manifest(cfg: &Config) -> Value {
+    render_manifest(cfg, &load_index(cfg), true).unwrap_or_else(|| json!({"icons":[]}))
+}
+
+pub(crate) fn render_manifest(cfg: &Config, doc: &Value, local: bool) -> Option<Value> {
     let files = files_dir(cfg);
     let mut icons = Vec::new();
-    for icon in load_index(cfg)["icons"].as_array().into_iter().flatten() {
-        let Some(name) = icon.get("file").and_then(Value::as_str) else { continue; };
+    let rows = doc.get("icons")?.as_array()?;
+    for icon in rows.iter().take(MAX_ICONS) {
+        let name = icon.get("file").and_then(Value::as_str).or_else(|| {
+            if local { return None; }
+            crate::external::file_name(icon.get("url")?.as_str()?, "app-icons")
+        });
+        let Some(name) = name else { continue };
         let Some(package) = icon.get("package").and_then(Value::as_str) else { continue; };
         if !FILE_NAME.is_match(name) || !PACKAGE.is_match(package) { continue; }
         let path = files.join(name);
-        if !path.is_file() || path.is_symlink() { continue; }
+        if local && (!path.is_file() || path.is_symlink()) { continue; }
         icons.push(json!({"package": package, "url": join_url(&cfg.base, &format!("app-icons/{name}")),
             "width": icon.get("width"), "height": icon.get("height")}));
     }
-    json!({"icons": icons})
+    (rows.is_empty() || !icons.is_empty()).then(|| json!({"icons": icons}))
 }
 
 pub fn image_file(cfg: &Config, name: &str) -> Option<PathBuf> {

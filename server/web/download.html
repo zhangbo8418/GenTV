@@ -1168,13 +1168,13 @@
                 var external = mode === '302';
 
                 $('download-mode-tag').textContent = external
-                    ? '外部 302（下载页 / 更新包同源）· ' + (apk.download_base || '')
+                    ? '外部下载 · ' + (apk.download_base || '')
                     : '本地分发 · 由本服务器提供';
 
                 ['tv', 'phone'].forEach(function (kind) {
                     var info = apk[kind] || {};
                     var ready = external || !!info.ready;
-                    var status = external ? '外部 302' : (info.ready ? '已就绪' : '未生成');
+                    var status = external ? '外部下载' : (info.ready ? '已就绪' : '未生成');
                     var size = external ? '外部' : formatBytes(info.size);
                     var updated = external ? '—' : formatTime(info.updated_at);
 
@@ -1199,12 +1199,13 @@
                     .then(function (d) {
                         if (!d.ok) throw new Error(d.error || '服务端返回异常');
                         var anyReady = applyApk(d);
-                        setPill(true, anyReady ? '服务端运行中 · APK 已就绪' : '服务端运行中 · 等待生成 APK');
+                        setPill(true, d.apk && d.apk.download_mode === '302' ? '服务端运行中 · 下载时检查外部 APK'
+                            : (anyReady ? '服务端运行中 · APK 已就绪' : '服务端运行中 · 等待生成 APK'));
                         $('api-base').textContent = d.api_base || '—';
-                        $('stat-wallpapers').textContent = d.resources.wallpapers;
-                        $('stat-extensions').textContent = d.resources.extensions;
+                        $('stat-wallpapers').textContent = d.resources.wallpapers == null ? '—' : d.resources.wallpapers;
+                        $('stat-extensions').textContent = d.resources.extensions == null ? '—' : d.resources.extensions;
                         $('resource-mode').textContent = d.external_resource_url
-                            ? '外部 302 · ' + d.external_resource_url
+                            ? '仅外部资源 · ' + d.external_resource_url
                             : '共享目录';
                         var ver = 'v' + (d.version || '—');
                         $('server-version').textContent = ver;

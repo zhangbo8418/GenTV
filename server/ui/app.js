@@ -40,7 +40,7 @@
     var TABS = {
         server: ['服务器配置', '设置协议、端口、服务器地址与共享资源目录。'],
         sync: ['官方资源同步', '从官方 API 下载壁纸、Gen 扩展、应用图标与更新清单到共享目录。'],
-        external: ['外部资源 302', '留空使用共享目录；填写外部地址后资源请求 302 跳转。'],
+        external: ['外部资源 302', '填写后从外部读取目录并跳转下载，留空使用本地共享目录。'],
         apk: ['APK 生成与签名', '使用本机签名生成电视端与手机端安装包。'],
         status: ['运行状态', '当前服务监听地址、共享目录与资源统计。']
     };
@@ -52,6 +52,12 @@
         document.querySelectorAll('.tab').forEach(function (t) {
             t.classList.toggle('active', t.id === 'tab-' + name);
         });
+        if (name === 'status') {
+            var requested = cfg;
+            api('/api/admin/status').then(function (r) { return r.json(); })
+                .then(function (d) { if (d.ok && requested === cfg) renderStatus(d); })
+                .catch(function () { notify('资源统计读取失败', false); });
+        }
         if (TABS[name]) {
             $('page-title').textContent = TABS[name][0];
             $('page-desc').textContent = TABS[name][1];
@@ -60,6 +66,9 @@
 
     function fill(s) {
         cfg = s || {};
+        $('apk-directory-result').textContent = cfg.apk_download_base_url
+            ? '已保存目录 ' + cfg.apk_download_base_url + '。测试时只检查该目录。'
+            : '未单独指定 APK 下载目录，跟随当前资源来源。';
         ['protocol', 'port', 'host', 'public_base_url', 'public_base_url_2', 'data_dir',
             'official_api', 'official_api_2', 'proxy_url', 'external_resource_url',
             'external_resource_sticky_sec', 'apk_download_base_url', 'apk_bake_url'].forEach(function (k) {
@@ -75,39 +84,40 @@
         if (d && d.progress_token) progressToken = d.progress_token;
     }
 
+    function renderDownloads(d) {
+        if (!d.signing || !d.apk) return;
+        var fp = d.signing.fingerprint;
+        $('fingerprint').textContent = fp ? fp.slice(0, 16) + '…' : '未生成';
+        $('fingerprint').className = 'badge ' + (fp ? 'ok' : 'err');
+        $('signing-hint').textContent = d.signing.has_apksigner
+            ? '使用 apksigner 签名（v1 + v2 + v3）'
+            : '缺少 apksigner，无法验证安装包';
+
+        var apk = d.apk || {};
+        var tv = apk.tv || {}, phone = apk.phone || {};
+        $('download-apk-tv').href = PROXY + '/api/admin/apk/download?kind=tv';
+        $('download-apk-phone').href = PROXY + '/api/admin/apk/download?kind=phone';
+        $('download-apk-tv').style.display = (tv.ready || tv.external) ? 'inline-flex' : 'none';
+        $('download-apk-phone').style.display = (phone.ready || phone.external) ? 'inline-flex' : 'none';
+        $('tpl-tv').textContent = '电视端模板 ' + (tv.template ? '已内置' : '缺失');
+        $('tpl-tv').className = 'badge ' + (tv.template ? 'ok' : 'err');
+        $('tpl-phone').textContent = '手机端模板 ' + (phone.template ? '已内置' : '缺失');
+        $('tpl-phone').className = 'badge ' + (phone.template ? 'ok' : 'err');
+
+        ['tv', 'phone'].forEach(function (kind) {
+            var label = kind === 'tv' ? '电视端' : '手机端';
+            $('download-apk-' + kind).textContent = '下载' + label + ' APK' + (apk[kind] && apk[kind].external ? '（外部）' : '');
+        });
+    }
+
     function load() {
         api('/api/admin/config').then(function (r) { return r.json(); }).then(function (d) {
             if (!d.ok) throw new Error(d.error || '加载失败');
             setProgressToken(d);
             setConn(true, '已连接');
             fill(d.settings);
-            var fp = d.signing.fingerprint;
-            $('fingerprint').textContent = fp ? fp.slice(0, 16) + '…' : '未生成';
-            $('fingerprint').className = 'badge ' + (fp ? 'ok' : 'err');
-            $('signing-hint').textContent = d.signing.has_apksigner
-                ? '使用 apksigner 签名（v1 + v2 + v3）'
-                : '缺少 apksigner，无法验证安装包';
-
             var apk = d.apk || {};
-            var tv = apk.tv || {}, phone = apk.phone || {};
-            $('download-apk-tv').href = PROXY + '/api/admin/apk/download?kind=tv';
-            $('download-apk-phone').href = PROXY + '/api/admin/apk/download?kind=phone';
-            $('download-apk-tv').style.display = tv.ready ? 'inline-flex' : 'none';
-            $('download-apk-phone').style.display = phone.ready ? 'inline-flex' : 'none';
-            $('tpl-tv').textContent = '电视端模板 ' + (tv.template ? '已内置' : '缺失');
-            $('tpl-tv').className = 'badge ' + (tv.template ? 'ok' : 'err');
-            $('tpl-phone').textContent = '手机端模板 ' + (phone.template ? '已内置' : '缺失');
-            $('tpl-phone').className = 'badge ' + (phone.template ? 'ok' : 'err');
-
-            if (!apk.bake || !apk.bake.running) {
-                var parts = [];
-                if (tv.ready) parts.push('电视端 ' + (tv.size / 1048576).toFixed(1) + ' MB');
-                if (phone.ready) parts.push('手机端 ' + (phone.size / 1048576).toFixed(1) + ' MB');
-                if (parts.length) {
-                    $('bake-msg').textContent = '已生成 · ' + parts.join(' · ') +
-                        ' · 写入地址 ' + (tv.baked_url || phone.baked_url || '未知');
-                }
-            }
+            renderDownloads(d);
             renderStatus(d.status);
             updateBake(apk.bake, false);
             updateSync(d.sync, false);
@@ -143,7 +153,8 @@
             setProgressToken(d);
             fill(d.settings);
             renderStatus(d.status);
-            notify('配置已保存' +
+            renderDownloads(d);
+            notify('配置已保存并生效' +
                 (d.status && d.status.reload_pending ? '，端口或共享目录正在热加载' : '') +
                 (d.bake && d.bake.running ? '，正在后台更新 APK' : ''));
             updateBake(d.bake, false);
@@ -245,7 +256,7 @@
                 var entry = d.apks[k];
                 var link = $('download-apk-' + k);
                 if (!link || !entry) return;
-                link.style.display = entry.ready ? 'inline-flex' : 'none';
+                link.style.display = (entry.ready || entry.external) ? 'inline-flex' : 'none';
             });
             var parts = [];
             if (d.apks.tv && d.apks.tv.ready) parts.push('电视端 ' + (d.apks.tv.size / 1048576).toFixed(1) + ' MB');
@@ -285,6 +296,25 @@
             updateBake(d.bake, false);
             scheduleProgress(true);
         }).catch(function (e) { notify(e.message || '启动失败', false); });
+    }
+
+    function testApkDirectory() {
+        var hint = $('apk-directory-result');
+        var url = $('apk_download_base_url').value.trim();
+        if (!url || url !== cfg.apk_download_base_url) {
+            hint.textContent = '请先填写并保存 APK 下载目录。';
+            return;
+        }
+        var button = $('apk-test-btn');
+        button.disabled = true;
+        hint.textContent = '正在检查已保存的下载目录…';
+        api('/api/admin/apk/test').then(function (r) { return r.json(); }).then(function (d) {
+            if (cfg.apk_download_base_url !== url) return;
+            if (d.error) throw new Error(d.error);
+            function result(ok) { return ok ? '可读取' : '缺失或不可读'; }
+            hint.textContent = 'gentv-tv.apk ' + result(d.tv) + ' · gentv-phone.apk ' + result(d.phone);
+        }).catch(function (e) { hint.textContent = e.message || '目录测试失败'; })
+            .then(function () { button.disabled = false; });
     }
 
     function testExternal() {
@@ -361,6 +391,10 @@
     function updateBake(x, notifyFinish) {
         if (!x) return;
         var wasRunning = $('bake-btn').disabled;
+        if (cfg.external_resource_url && !x.running) {
+            renderBake({ phase: 'idle', message: '当前仅分发外部 APK。本机生成的安装包不会用于下载和更新。' });
+            return;
+        }
         renderBake(x);
         if (x.running) return;
         if (notifyFinish && wasRunning) {
@@ -382,12 +416,19 @@
         var endpoint = $('effective-address');
         if (endpoint) {
             var notes = ['对外 API ' + s.api_base, 'APK 目标地址 ' + s.apk_bake_url];
+            if (s.external_resource_url) {
+                notes.push('只使用外部资源' + (s.backup_api ? '，失败时尝试 ' + s.backup_api : '，未设置备用公网 API'));
+            }
             if (cfg.public_base_url) notes.push('已指定对外 API，优先于服务器地址');
             if (cfg.apk_bake_url) notes.push('已单独指定 APK 地址');
             if (s.reload_pending) notes.push('端口或目录正在热加载，当前监听 ' + s.listen);
             endpoint.textContent = notes.join(' · ');
         }
+        var external = !!s.external_resource_url;
+        var counts = s.resources || {};
+        function stat(value) { return value == null ? (s.resources ? '读取失败' : '—') : value; }
         var rows = [
+            ['资源来源', external ? '仅外部资源' + (s.backup_api ? '，失败时尝试备用公网 API' : '，失败时直接报错') : '群晖本地'],
             ['监听地址', s.listen],
             ['对外 API', s.api_base],
             ['备用公网 API', s.api_bases && s.api_bases.length > 1 ? s.api_bases.slice(1).join(' · ') : '（未设置）'],
@@ -398,9 +439,9 @@
             ['出站代理', s.proxy_url || '（未设置）'],
             ['外部资源地址', s.external_roots && s.external_roots.length > 1 ? s.external_roots.join(' · ') : (s.external_resource_url || '（未设置，使用共享目录）')],
             ['302 粘性窗口', (s.external_resource_sticky_sec || 300) + ' 秒'],
-            ['APK 下载地址', s.apk_download_roots && s.apk_download_roots.length > 1 ? '外部 302 · ' + s.apk_download_roots.join(' · ') : (s.apk_download_base_url ? '外部 302 · ' + s.apk_download_base_url : '本地（服务器烤包）')],
-            ['媒体文件', s.media_files],
-            ['扩展文件', s.extension_files],
+            ['APK 下载地址', s.apk_download_roots && s.apk_download_roots.length > 1 ? '外部 302 · ' + s.apk_download_roots.join(' · ') : (s.apk_download_base_url ? '外部 302 · ' + s.apk_download_base_url : (external ? '外部资源目录' : '群晖本地'))],
+            ['壁纸数量', stat(counts.wallpapers)],
+            ['扩展数量', stat(counts.extensions)],
             ['用户下载页', s.public_page || ''],
             ['进程 PID', s.pid]
         ];
@@ -422,6 +463,7 @@
     window.startSync = startSync;
     window.stopSync = stopSync;
     window.testExternal = testExternal;
+    window.testApkDirectory = testApkDirectory;
     window.generateSigning = generateSigning;
     window.bakeApk = bakeApk;
 

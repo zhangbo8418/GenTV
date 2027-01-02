@@ -33,7 +33,7 @@
     "defaultValue": "https://api.gentv.app/tv"
   }, {
     "type": "text",
-    "desc": "外部资源地址（可选；留空使用共享目录，填写后像 tvbox-repo 一样 302 跳转）",
+    "desc": "外部资源地址（留空使用共享目录，填写后只读取外部目录并跳转下载）",
     "key": "wizard_external_resource_url",
     "defaultValue": ""
   }, {
@@ -41,7 +41,7 @@
     "desc": "安装说明",
     "subitems": [{
       "key": "wizard_install_ack",
-      "desc": "套件仅包含服务端、DSM 内嵌管理台（CGI 认证）、官方 APK 模板与签名工具，不打包资源文件。安装后在 DSM 桌面打开「GenTV Server」图标进入管理台：点击「立即同步官方资源」下载到共享目录，也可手动放入资源；填写外部资源地址后资源请求将 302 到该地址。普通用户访问 http://NAS地址:端口/ 即可打开下载页下载 APK。",
+      "desc": "套件仅包含服务端、DSM 内嵌管理台（CGI 认证）、官方 APK 模板与签名工具，不打包资源文件。安装后在 DSM 桌面打开「GenTV Server」图标进入管理台：点击「立即同步官方资源」下载到共享目录，也可手动放入资源；填写外部资源地址后，资源目录与下载均使用外部地址。普通用户访问 http://NAS地址:端口/ 即可打开下载页下载 APK。",
       "defaultValue": true
     }]
   }]

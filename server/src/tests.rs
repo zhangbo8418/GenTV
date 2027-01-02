@@ -93,19 +93,19 @@ mod unit {
         fs::create_dir_all(&cfg.state).unwrap();
         let release = json!({"versionName": "3.7.39", "minSdk": 17, "url": "https://x/a.apk"});
         fs::write(cfg.state.join("update.json"), serde_json::to_vec(&release).unwrap()).unwrap();
-        let body = crate::update::load(&cfg, "tv", "GenTV/3.7.20", &Default::default()).unwrap();
+        let body = crate::update::load(&cfg, "tv", "GenTV/3.7.20", &Default::default(), &Default::default()).unwrap();
         let parsed: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(parsed["minSdk"], 24);
-        let body = crate::update::load(&cfg, "tv", "GenTV/3.7.39", &Default::default()).unwrap();
+        let body = crate::update::load(&cfg, "tv", "GenTV/3.7.39", &Default::default(), &Default::default()).unwrap();
         let parsed: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(parsed["minSdk"], 17);
         fs::write(cfg.state.join("update-legacy.json"), br#"{"versionName":"3.6.0"}"#).unwrap();
-        let body = crate::update::load(&cfg, "tv", "GenTV/3.6.0", &Default::default()).unwrap();
+        let body = crate::update::load(&cfg, "tv", "GenTV/3.6.0", &Default::default(), &Default::default()).unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["versionName"], "3.6.0");
         let mut hold = serde_json::Map::new();
         hold.insert("3.7.20".into(), json!({"versionName": "3.7.20"}));
         fs::write(cfg.state.join("update-hold.json"), serde_json::to_vec(&Value::Object(hold)).unwrap()).unwrap();
-        let parsed: Value = serde_json::from_slice(&crate::update::load(&cfg, "tv", "GenTV/3.7.20", &Default::default()).unwrap()).unwrap();
+        let parsed: Value = serde_json::from_slice(&crate::update::load(&cfg, "tv", "GenTV/3.7.20", &Default::default(), &Default::default()).unwrap()).unwrap();
         assert_eq!(parsed["versionName"], "3.7.20");
     }
 
@@ -282,32 +282,10 @@ mod unit {
         next.extensions = next_root.join("extensions");
         next.state = next_root.join("state");
         next.ensure_resource_dirs().unwrap();
-        st.apply_cfg(next.clone());
+        st.apply(next.clone(), Default::default());
         assert_eq!(st.cfg_snapshot().shared_root, Some(next_root));
         assert_eq!(st.cfg_snapshot().state, next.state);
         assert_eq!(st.cfg_snapshot().media, next.media);
-    }
-
-    #[tokio::test]
-    async fn listener_loop_accepts_a_reload_command() {
-        let old = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let replacement = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        replacement.set_nonblocking(true).unwrap();
-        let replacement_port = replacement.local_addr().unwrap().port();
-        let (tx, rx) = tokio::sync::mpsc::channel(1);
-        let rx = std::sync::Arc::new(tokio::sync::Mutex::new(rx));
-        let task = tokio::spawn(crate::serve_until_reload(old, axum::Router::new(), rx));
-        tx.send(crate::state::ReloadCommand {
-            listener: replacement,
-            cfg: {
-                let mut cfg = cfg(&temp_dir("reload-command"));
-                cfg.port = replacement_port;
-                cfg
-            },
-        }).await.unwrap();
-        let command = tokio::time::timeout(std::time::Duration::from_secs(5), task)
-            .await.unwrap().unwrap().unwrap();
-        assert_eq!(command.listener.local_addr().unwrap().port(), replacement_port);
     }
 
     #[test]

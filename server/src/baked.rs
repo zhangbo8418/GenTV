@@ -162,6 +162,26 @@ pub struct Cache {
 }
 
 impl Cache {
+    pub fn current(
+        &self,
+        paths: &Paths,
+        kind: ApkKind,
+        settings: &crate::settings::Settings,
+    ) -> Result<Option<(Release, File)>, String> {
+        let found = self.open(paths, kind)?;
+        if found.as_ref().is_some_and(|(r, _)| r.bases != settings.api_bases().join("\n")) {
+            return Err("成品地址已过期".into());
+        }
+        Ok(found)
+    }
+
+    pub fn info(&self, paths: &Paths, kind: ApkKind, settings: &crate::settings::Settings) -> (bool, u64, String) {
+        match self.current(paths, kind, settings) {
+            Ok(Some((release, _))) => (true, release.size, release.bases),
+            _ => (false, 0, String::new()),
+        }
+    }
+
     // Hold an open handle so an atomic re-bake cannot serve new bytes at an old URL.
     pub fn open(&self, paths: &Paths, kind: ApkKind) -> Result<Option<(Release, File)>, String> {
         let path = paths.output(kind);

@@ -6,32 +6,46 @@ use crate::rate_limit::RateLimiter;
 use crate::settings::Settings;
 use crate::sync::SyncJob;
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 const PROGRESS_TOKEN_TTL: i64 = 900;
 
-pub struct AppState {
-    /// Configuration used by code that has not yet migrated to snapshots.
-    /// New request and background paths should call `cfg_snapshot` instead.
+#[derive(Clone)]
+pub struct Runtime {
     pub cfg: Config,
-    /// Mutable runtime configuration. Settings are persisted separately, while
-    /// this snapshot lets a running service switch resource directories and
-    /// other derived paths without restarting the process.
-    pub runtime_cfg: Arc<RwLock<Config>>,
-    pub settings: RwLock<Settings>,
+    pub settings: Settings,
+}
+
+pub struct Reload {
+    pub listeners: tokio::sync::mpsc::Sender<tokio::net::TcpListener>,
+    pub directory: std::path::PathBuf,
+    pub dsm: bool,
+}
+
+impl Reload {
+    pub fn publish_port(&self, port: u16) -> std::io::Result<()> {
+        if self.dsm {
+            let file = self.directory.join("ui-port.txt");
+            crate::util::atomic_write(&file, format!("{port}\n").as_bytes(), 0o644)?;
+        }
+        Ok(())
+    }
+}
+
+pub struct AppState {
+    // A request takes exactly one snapshot, then releases the lock before I/O.
+    pub runtime: RwLock<Runtime>,
+    // Serialize writes, signing and job starts without blocking ordinary readers.
+    pub changes: Mutex<()>,
+    pub reload: Option<Reload>,
     pub bake: BakeJob,
     pub baked: crate::baked::Cache,
     pub sync: SyncJob,
+    pub catalogs: crate::external::Catalogs,
     pub rate: RateLimiter,
     pub location: LocationCache,
     progress_tokens: RwLock<HashMap<String, i64>>,
     flusher: Option<Flusher>,
-    reload_tx: Option<tokio::sync::mpsc::Sender<ReloadCommand>>,
-}
-
-pub struct ReloadCommand {
-    pub listener: std::net::TcpListener,
-    pub cfg: Config,
 }
 
 impl AppState {
@@ -39,57 +53,51 @@ impl AppState {
         Self::new_with_reload(cfg, settings, with_flusher, None)
     }
 
-    /// Construct state with a replaceable runtime configuration. `cfg` remains
-    /// as a compatibility snapshot for callers that have not moved to
-    /// `cfg_snapshot` yet.
     pub fn new_with_reload(
         cfg: Config,
         settings: Settings,
         with_flusher: bool,
-        reload_tx: Option<tokio::sync::mpsc::Sender<ReloadCommand>>,
+        reload: Option<Reload>,
     ) -> Arc<Self> {
-        let runtime_cfg = Arc::new(RwLock::new(cfg.clone()));
-        let flusher = with_flusher.then(|| Flusher::start(runtime_cfg.clone()));
+        let flusher = with_flusher.then(|| Flusher::start(&cfg));
         Arc::new(Self {
-            cfg,
-            runtime_cfg,
-            settings: RwLock::new(settings),
+            runtime: RwLock::new(Runtime { cfg, settings }),
+            changes: Mutex::new(()),
+            reload,
             bake: BakeJob::default(),
             baked: Default::default(),
             sync: SyncJob::default(),
+            catalogs: Default::default(),
             rate: RateLimiter::new(),
             location: LocationCache::new(),
             progress_tokens: RwLock::new(HashMap::new()),
             flusher,
-            reload_tx,
         })
     }
 
-    /// Return the current derived configuration without holding the lock in a
-    /// caller. A poisoned lock still contains the last complete config, so use
-    /// it rather than falling back to a stale startup-only snapshot.
+    pub fn snapshot(&self) -> Runtime {
+        self.runtime.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     pub fn cfg_snapshot(&self) -> Config {
-        self.runtime_cfg.read()
-            .map(|cfg| cfg.clone())
-            .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
+        self.runtime.read().unwrap_or_else(|e| e.into_inner()).cfg.clone()
     }
 
-    /// Atomically publish a newly derived runtime configuration. Wake the
-    /// analytics flusher so a directory or interval change is observed without
-    /// waiting for the previous interval to expire.
-    pub fn apply_cfg(&self, cfg: Config) {
-        match self.runtime_cfg.write() {
-            Ok(mut current) => *current = cfg,
-            Err(poisoned) => *poisoned.into_inner() = cfg,
+    pub fn apply(&self, cfg: Config, settings: Settings) {
+        let mut current = self.runtime.write().unwrap_or_else(|e| e.into_inner());
+        if current.settings.external_resource_url != settings.external_resource_url
+            || current.settings.public_base_url_2 != settings.public_base_url_2
+            || current.settings.apk_bake_url != settings.apk_bake_url {
+            self.catalogs.clear();
         }
-        self.kick_flusher();
+        if current.cfg.state != cfg.state {
+            if let Some(flusher) = &self.flusher { flusher.switch(&cfg); }
+        }
+        *current = Runtime { cfg, settings };
     }
 
-    pub fn reload_sender(&self) -> Option<tokio::sync::mpsc::Sender<ReloadCommand>> {
-        self.reload_tx.clone()
-    }
-    pub fn kick_flusher(&self) {
-        if let Some(f) = &self.flusher { f.kick(); }
+    pub fn kick_flusher(&self, cfg: &Config) {
+        if let Some(f) = &self.flusher { f.kick(cfg); }
     }
 
     /// Short-lived bearer token issued after a DSM-CGI-authenticated admin request,

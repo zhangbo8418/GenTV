@@ -11,7 +11,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{mpsc, Mutex};
 use std::thread;
 use std::time::Duration;
 use std::sync::LazyLock;
@@ -129,7 +129,11 @@ fn spool_dir(state: &Path) -> PathBuf {
     dir
 }
 
+// An appending request must finish before the worker rotates its open file.
+static SPOOL_LOCK: Mutex<()> = Mutex::new(());
+
 fn append_spool(cfg: &crate::config::Config, record: &Value) -> Result<(), ()> {
+    let _lock = SPOOL_LOCK.lock().map_err(|_| ())?;
     let dir = spool_dir(&cfg.state);
     let line = format!("{}\n", serde_json::to_string(record).map_err(|_| ())?);
     let mut pending = OpenOptions::new().read(true).write(true).create(true).mode(0o600)
@@ -247,7 +251,7 @@ pub fn ingest(st: &AppState, headers: &HeaderMap, raw: &[u8]) -> Result<(), Inge
     let record = json!({"a": app, "t": traffic, "v": version, "k": sdk, "i": install,
         "s": session, "d": device, "n": now, "e": validated});
     append_spool(&cfg, &record).map_err(|_| IngestError::Unavailable)?;
-    st.kick_flusher();
+    st.kick_flusher(&cfg);
     Ok(())
 }
 
@@ -365,11 +369,12 @@ fn flush_records_to_db(path: &Path, records: &[Value]) -> Result<usize, ()> {
 }
 
 pub fn flush_spool(state: &Path, max_events_per_device: usize) -> Result<usize, ()> {
-    let dir = spool_dir(state);
-    let pending = dir.join("pending.jsonl");
-    if let Ok(meta) = fs::metadata(&pending) {
-        if meta.len() > 0 {
-            let rotated = dir.join(format!("flush-{:013}-{}-{}.jsonl", now_ms(), std::process::id(), crate::util::now_sec() % 1000000));
+    let dir = state.join(SPOOL_DIR);
+    {
+        let _lock = SPOOL_LOCK.lock().map_err(|_| ())?;
+        let pending = dir.join("pending.jsonl");
+        if fs::metadata(&pending).is_ok_and(|m| m.len() > 0) {
+            let rotated = dir.join(format!("flush-{:013}-{}.jsonl", now_ms(), uuid::Uuid::new_v4()));
             fs::rename(&pending, &rotated).map_err(|_| ())?;
         }
     }
@@ -492,38 +497,55 @@ pub fn prune(conn: &rusqlite::Connection, now: i64) {
     let _ = conn.execute("DELETE FROM device_aliases WHERE NOT EXISTS (SELECT 1 FROM installs i WHERE i.app=device_aliases.app AND i.traffic=device_aliases.traffic AND i.install=device_aliases.install)", []);
 }
 
-pub struct Flusher {
-    wake: std::sync::Arc<(Mutex<bool>, std::sync::Condvar)>,
+type Target = (PathBuf, usize);
+
+enum Flush {
+    Pending(Target),
+    Switch(Target, Duration),
 }
 
+pub struct Flusher(mpsc::Sender<Flush>);
+
 impl Flusher {
-    pub fn start(runtime_cfg: Arc<RwLock<crate::config::Config>>) -> Self {
-        let wake = std::sync::Arc::new((Mutex::new(false), std::sync::Condvar::new()));
-        let w = wake.clone();
+    fn target(cfg: &crate::config::Config) -> Target {
+        (cfg.state.clone(), cfg.analytics_max_events_per_device)
+    }
+
+    fn interval(cfg: &crate::config::Config) -> Duration {
+        Duration::from_secs_f64(cfg.analytics_flush_interval.max(0.1))
+    }
+
+    pub fn start(cfg: &crate::config::Config) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let mut current = Self::target(cfg);
+        let mut interval = Self::interval(cfg);
         thread::spawn(move || {
+            let mut pending = HashSet::new();
             loop {
-                let cfg = runtime_cfg.read()
-                    .map(|cfg| cfg.clone())
-                    .unwrap_or_else(|poisoned| poisoned.into_inner().clone());
-                let interval = Duration::from_secs_f64(cfg.analytics_flush_interval.max(0.1));
-                let (lock, cvar) = &*w;
-                let mut flag = lock.lock().unwrap_or_else(|e| e.into_inner());
-                if !*flag {
-                    let _ = cvar.wait_timeout(flag, interval).unwrap_or_else(|e| e.into_inner());
-                    continue;
+                match rx.recv_timeout(interval) {
+                    Ok(Flush::Pending(target)) => { pending.insert(target); }
+                    Ok(Flush::Switch(next, delay)) => {
+                        pending.insert(current);
+                        current = next;
+                        interval = delay;
+                        pending.insert(current.clone());
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => { pending.insert(current.clone()); }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
-                *flag = false;
-                drop(flag);
-                if let Err(e) = flush_spool(&cfg.state, cfg.analytics_max_events_per_device) {
-                    eprintln!("analytics flush error: {e:?}");
-                }
+                // A request already in flight can append to the previous directory
+                // after the switch. Its notification carries that exact target.
+                pending.retain(|(path, limit)| flush_spool(path, *limit).is_err());
             }
         });
-        Self { wake }
+        Self(tx)
     }
-    pub fn kick(&self) {
-        let (lock, cvar) = &*self.wake;
-        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
-        cvar.notify_one();
+
+    pub fn switch(&self, cfg: &crate::config::Config) {
+        let _ = self.0.send(Flush::Switch(Self::target(cfg), Self::interval(cfg)));
+    }
+
+    pub fn kick(&self, cfg: &crate::config::Config) {
+        let _ = self.0.send(Flush::Pending(Self::target(cfg)));
     }
 }
