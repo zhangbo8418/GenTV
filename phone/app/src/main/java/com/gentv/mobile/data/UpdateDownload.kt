@@ -15,13 +15,18 @@ object UpdateDownload {
     @Volatile var apiBase: String = FixedApi.bases.firstOrNull().orEmpty()
 
     fun allowedUrl(url: String): Boolean = apiBase.isNotEmpty() && runCatching {
-        val base = URI(apiBase)
+        val base = URI(releaseBase(url) ?: apiBase)
         val uri = URI(url)
-        // Only the same origin (and scheme) as the baked API base is trusted.
+        // Only the exact baked origins are trusted, including a configured backup.
         uri.scheme == base.scheme && uri.host == base.host && uri.port == base.port &&
             uri.rawPath.startsWith(base.rawPath) && uri.userInfo == null && uri.fragment == null &&
             uri.normalize().rawPath == uri.rawPath && !uri.rawPath.contains('%')
     }.getOrDefault(false)
+
+    private fun releaseBase(url: String): String? {
+        if (apiBase != FixedApi.bases.firstOrNull()) return null
+        return FixedApi.bases.firstOrNull { url.startsWith(it + "releases/") }
+    }
 
     fun verify(file: File, info: UpdateInfo) {
         require(info.installable && file.length() == info.sizeBytes) { "Invalid APK size or metadata" }
@@ -61,14 +66,21 @@ object UpdateDownload {
 
     fun download(info: UpdateInfo, file: File, progress: (Long) -> Unit, active: () -> Unit) {
         require(info.installable)
-        // The manifest always names the primary. Failover affects this request only,
-        // so later checks can still validate the same pinned URL.
-        val primary = apiBase
-        var url = info.url
-        if (primary == FixedApi.bases.firstOrNull() && url.startsWith(primary + "releases/")) {
-            val selected = FixedApi.select()
-            if (selected in FixedApi.bases) url = selected + url.substring(primary.length)
+        val origin = releaseBase(info.url)
+            ?: return downloadOnce(info.url, info, file, progress, active)
+        val suffix = info.url.substring(origin.length)
+        val selected = FixedApi.select()
+        try {
+            downloadOnce(selected + suffix, info, file, progress, active)
+        } catch (failure: java.io.IOException) {
+            active()
+            val backup = FixedApi.afterFailure(selected) ?: throw failure
+            downloadOnce(backup + suffix, info, file, progress, active)
         }
+    }
+
+    private fun downloadOnce(start: String, info: UpdateInfo, file: File, progress: (Long) -> Unit, active: () -> Unit) {
+        var url = start
         var hop = 0
         while (true) {
             val connection = URL(url).openConnection() as HttpURLConnection
@@ -84,6 +96,7 @@ object UpdateDownload {
                     connection.inputStream.use { copy(it, file, info, progress, active) }
                     return
                 }
+                if (code >= 500 || code in listOf(403, 404, 408, 429)) throw java.io.IOException("HTTP $code")
                 // Self-hosted servers may redirect releases to an external APK source
                 // (same 302 address as the public download page), so follow redirects.
                 val redirect = code == 301 || code == 302 || code == 303 || code == 307 || code == 308

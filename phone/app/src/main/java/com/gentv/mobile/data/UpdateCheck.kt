@@ -41,13 +41,20 @@ class UpdateCheck(
     @Serializable
     private data class State(val checkedAt: Long = 0, val latest: UpdateInfo? = null, val dismissed: String? = null)
 
+    private fun latest(): UpdateInfo? {
+        val selected = FixedApi.select()
+        fun load(base: String): UpdateInfo? = runCatching {
+            fetch(if (base.isEmpty()) "" else base + "update?platform=mobile")?.let(::parse)
+        }.getOrNull()
+        return load(selected) ?: FixedApi.afterFailure(selected)?.let(::load)
+    }
+
     /** The release to offer, or null. Reads the cache when it is less than a day old. */
     fun check(): UpdateInfo? {
         val cached = read()
         val state = if (cached != null && now() - cached.checkedAt < DAY_MS) cached else {
-            val body = runCatching { fetch(LATEST_URL) }.getOrNull()
             // Only a real answer counts as "checked today"; offline tries again next time.
-            val latest = body?.let(::parse) ?: return offer(cached)
+            val latest = latest() ?: return offer(cached)
             State(now(), latest, cached?.dismissed).also(::write)
         }
         return offer(state)
@@ -55,7 +62,7 @@ class UpdateCheck(
 
     /** An explicit check bypasses the daily cache and previously dismissed releases. */
     fun checkNow(): UpdateStatus {
-        val latest = runCatching { fetch(LATEST_URL)?.let(::parse) }.getOrNull() ?: return UpdateStatus.Failed
+        val latest = latest() ?: return UpdateStatus.Failed
         write(State(now(), latest, read()?.dismissed))
         return if (newer(latest)) UpdateStatus.Available(latest) else UpdateStatus.Current
     }
@@ -83,7 +90,7 @@ class UpdateCheck(
 
     companion object {
         /** Empty when no API base is configured (then updates stay off). */
-        val LATEST_URL: String get() = if (FixedApi.bases.isEmpty()) "" else FixedApi.select() + "update?platform=mobile"
+        val LATEST_URL: String get() = if (FixedApi.bases.isEmpty()) "" else FixedApi.base + "update?platform=mobile"
         /** Where "Get it" on the banner goes: the configured download page. */
         const val SITE_URL = com.gentv.mobile.BuildConfig.DOWNLOAD_URL
         const val PLAY_STORE = "com.android.vending"

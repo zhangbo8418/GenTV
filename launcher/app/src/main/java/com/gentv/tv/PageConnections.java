@@ -42,6 +42,8 @@ final class PageConnections {
         connection.disconnect();
     }
 
+    synchronized boolean isClosed() { return closed; }
+
     void close() {
         HttpURLConnection[] connections;
         synchronized (this) {

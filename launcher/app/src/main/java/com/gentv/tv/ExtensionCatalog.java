@@ -344,6 +344,7 @@ final class ExtensionCatalog {
                 String rest = path.substring(prefix.length());
                 return rest.matches("[A-Za-z0-9._+-]{1,64}/[A-Za-z0-9._+-]{1,120}\\.apk") && !rest.contains("..");
             }
+            base = TvCloud.resourceBase(base, value);
             URI root = new URI(base);
             if (base.isEmpty() || !TvCloud.schemeAllowed(base, value)
                     || !root.getHost().equalsIgnoreCase(uri.getHost()) || root.getPort() != uri.getPort()) {
@@ -371,6 +372,7 @@ final class ExtensionCatalog {
     /** Screenshots must be single files directly under {@code <API>/extensions/}, optionally versioned. */
     static boolean allowedImage(String value, String base) {
         try {
+            base = TvCloud.resourceBase(base, value);
             URI uri = new URI(value), root = new URI(base);
             if (base.isEmpty() || value.length() > 1024 || !TvCloud.schemeAllowed(base, value)
                     || uri.getUserInfo() != null || uri.getFragment() != null

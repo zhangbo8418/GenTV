@@ -99,7 +99,7 @@ final class TvCloud {
         if (base == null || base.isEmpty()) return false;
         PageConnections probes = new PageConnections(value -> configured(new URL(value)));
         try {
-            try (ResourceResponse response = ResourceResponse.get(probes, base, true, c -> {
+            try (ResourceResponse response = ResourceResponse.once(probes, base, true, c -> {
                 c.setConnectTimeout(5000);
                 c.setReadTimeout(8000);
             })) {
@@ -161,6 +161,34 @@ final class TvCloud {
         return BASE;
     }
 
+    // A healthy root can coexist with a broken catalog or file route. Do not
+    // select that same origin again when retrying the failed GET.
+    static synchronized String alternate(String failed) {
+        if (BASES.size() < 2 || !BASES.contains(failed)) return null;
+        if (!BASE.equals(failed)) return BASE; // Another request already switched.
+        for (String candidate : BASES) {
+            if (candidate.equals(failed) || !verifyBase(candidate)) continue;
+            BASE = candidate;
+            lastVerifyMs = System.currentTimeMillis();
+            saveCachedBase(candidate);
+            return candidate;
+        }
+        return null;
+    }
+
+    static String retryUrl(String url, String failed) {
+        String next = alternate(failed);
+        return next == null ? null : rewriteToActive(url, next);
+    }
+
+    /** An API can advertise the primary even when reached through its backup. */
+    static String resourceBase(String expected, String value) {
+        if (BASES.contains(expected)) {
+            for (String candidate : BASES) if (value.startsWith(candidate)) return candidate;
+        }
+        return expected;
+    }
+
     static HttpURLConnection open(String url) throws IOException {
         if (!enabled()) throw new IOException("Unexpected API address");
         String target = rewriteToActive(url, activeBase(false));
@@ -215,19 +243,14 @@ final class TvCloud {
         try {
             return apiJson(base + path);
         } catch (Exception failure) {
-            // With two public addresses, a request failure may mean the current
-            // domain just died: force re-probe and retry once on the backup.
-            if (BASES.size() > 1) {
-                String next = activeBase(true);
-                if (!next.isEmpty() && !next.equals(base)) {
-                    return apiJson(next + path);
-                }
-            }
+            String next = alternate(base);
+            if (next != null) return apiJson(next + path);
             throw failure;
         }
     }
     private static JSONObject apiJson(String url) throws Exception {
-        try (ResourceResponse response = ResourceResponse.json(new PageConnections(TvCloud::open), url)) {
+        try (ResourceResponse response = ResourceResponse.once(new PageConnections(TvCloud::open), url, true,
+                c -> c.setRequestProperty("Accept", "application/json"))) {
             if (response.status != 200) throw new HttpStatusException(response.status, "HTTP " + response.status);
             return new JSONObject(new String(read(response.takeBody(), 65536), java.nio.charset.Charset.forName("UTF-8")));
         }
@@ -323,7 +346,16 @@ final class TvCloud {
             return connection;
         }
         if (!allowedUpdateUrl(url)) throw new IOException("Unexpected update URL");
-        if (isSelfBase(url)) return followSelfHostedRelease(url);
+        if (isSelfBase(url)) {
+            String attempted = activeBase(false);
+            try {
+                return followSelfHostedRelease(url);
+            } catch (IOException failure) {
+                String next = retryUrl(url, attempted);
+                if (next == null) throw failure;
+                return followSelfHostedRelease(next);
+            }
+        }
         return followGithubRelease(url);
     }
     /**

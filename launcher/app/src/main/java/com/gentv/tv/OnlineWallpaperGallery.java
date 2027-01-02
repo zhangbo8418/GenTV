@@ -40,6 +40,7 @@ final class OnlineWallpaperGallery {
 
     static boolean allowed(String value, String base) {
         try {
+            base = TvCloud.resourceBase(base, value);
             URI uri = new URI(value), root = new URI(base);
             if (base.isEmpty() || value.length() > 2048 || !TvCloud.schemeAllowed(base, value)
                     || uri.getUserInfo() != null || uri.getFragment() != null

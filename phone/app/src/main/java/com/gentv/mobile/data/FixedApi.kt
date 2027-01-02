@@ -62,6 +62,21 @@ object FixedApi {
         }
     }
 
+    internal fun verifiedAlternative(failed: String, candidates: List<String>): String? {
+        if (failed !in candidates) return null
+        return candidates.firstOrNull { it != failed && verify(it, candidates) }
+    }
+
+    @Synchronized
+    internal fun afterFailure(failed: String): String? {
+        if (bases.size < 2 || failed !in bases) return null
+        if (base != failed && base in bases) return base
+        val next = verifiedAlternative(failed, bases) ?: return null
+        base = next
+        lastVerifyMs = System.currentTimeMillis()
+        return next
+    }
+
     @Synchronized
     fun select(force: Boolean = false): String {
         if (bases.isEmpty()) return ""

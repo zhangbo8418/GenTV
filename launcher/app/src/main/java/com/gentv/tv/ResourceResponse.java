@@ -50,6 +50,39 @@ final class ResourceResponse implements Closeable {
     /** Register each connection before waiting for headers. Other routes retain their opener's redirect policy. */
     static ResourceResponse get(PageConnections requests, String url, boolean followStorageLinks, Setup setup)
             throws IOException {
+        if (!followStorageLinks || TvCloud.BASES.size() < 2 || !TvCloud.isSelfBase(url)) {
+            return once(requests, url, followStorageLinks, setup);
+        }
+        String attempted = TvCloud.activeBase(false);
+        return withBackup(requests, url, setup, () -> TvCloud.retryUrl(url, attempted));
+    }
+
+    interface Backup { String next(); }
+
+    // Only retry the original GET. Never transfer a signed redirect URL to a
+    // different host. Reapply validators and byte ranges on the new connection.
+    static ResourceResponse withBackup(PageConnections requests, String url, Setup setup, Backup backup)
+            throws IOException {
+        ResourceResponse first;
+        try {
+            first = once(requests, url, true, setup);
+        } catch (IOException failure) {
+            if (requests.isClosed() || Thread.currentThread().isInterrupted()) throw failure;
+            String next = backup.next();
+            if (next == null) throw failure;
+            return once(requests, next, true, setup);
+        }
+        int code = first.status;
+        if (code < 500 && code != 408 && code != 429 && code != 404 && code != 403) return first;
+        if (requests.isClosed() || Thread.currentThread().isInterrupted()) return first;
+        String next = backup.next();
+        if (next == null) return first;
+        first.close();
+        return once(requests, next, true, setup);
+    }
+
+    static ResourceResponse once(PageConnections requests, String url, boolean followStorageLinks, Setup setup)
+            throws IOException {
         HttpURLConnection c = requests.open(url);
         for (int redirects = 0; ; redirects++) {
             HttpResponse response = new HttpResponse(c);

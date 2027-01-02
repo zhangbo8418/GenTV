@@ -137,6 +137,57 @@ public class ResourceResponseTest {
         }
     }
 
+    @Test public void failedGetRetriesOriginalPathOnceAndKeepsRange() throws Exception {
+        serve(reply(302, "/signed/file"), reply(503, null), reply(200, null));
+        AtomicInteger switches = new AtomicInteger();
+        try (ResourceResponse response = ResourceResponse.withBackup(requests, base + "releases/a.apk",
+                c -> c.setRequestProperty("Range", "bytes=5-"), () -> {
+                    switches.incrementAndGet();
+                    return base + "backup/releases/a.apk";
+                })) {
+            assertEquals(200, response.status);
+        }
+        assertEquals(1, switches.get());
+        assertTrue(request(2).startsWith("get /tv/backup/releases/a.apk "));
+        assertTrue(request(2).contains("range: bytes=5-"));
+    }
+
+    @Test public void backupFailureIsFinalAndPageCloseDoesNotSwitch() throws Exception {
+        serve(reply(503, null), reply(502, null));
+        AtomicInteger switches = new AtomicInteger();
+        ResourceResponse.Backup backup = () -> {
+            switches.incrementAndGet();
+            return base + "backup/extensions";
+        };
+        try (ResourceResponse response = ResourceResponse.withBackup(requests, base + "extensions", c -> {}, backup)) {
+            assertEquals(502, response.status);
+        }
+        requests.close();
+        assertThrows(InterruptedIOException.class,
+                () -> ResourceResponse.withBackup(requests, base + "extensions", c -> {}, backup));
+        assertEquals(1, switches.get());
+    }
+
+    @Test public void connectionErrorRetriesButNotModifiedDoesNot() throws Exception {
+        serve(reply(304, null), reply(304, null));
+        AtomicInteger switches = new AtomicInteger();
+        PageConnections source = new PageConnections(url -> {
+            if (url.equals(base + "bad")) throw new IOException("offline");
+            return (HttpURLConnection)new URL(url).openConnection();
+        });
+        try {
+            for (String path : new String[]{"bad", "good"}) {
+                try (ResourceResponse response = ResourceResponse.withBackup(source, base + path, c -> {}, () -> {
+                    switches.incrementAndGet();
+                    return base + "good";
+                })) {
+                    assertEquals(304, response.status);
+                }
+            }
+            assertEquals(1, switches.get());
+        } finally { source.close(); }
+    }
+
     private ShareCodeApkRepository.Apk extension() throws Exception {
         String url = base + "releases/demo.apk";
         assertTrue(ExtensionCatalog.allowedApk(url, base, null));
