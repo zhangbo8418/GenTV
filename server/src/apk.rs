@@ -428,20 +428,40 @@ pub(crate) fn verify_apk(paths: &Paths, signed: &Path) -> Result<String, String>
     if !paths.apksigner.is_file() { return Err("缺少 apksigner，无法校验成品".into()); }
     let out = Command::new(&paths.java)
         .arg("-jar").arg(&paths.apksigner)
-        .arg("verify").arg("--verbose").arg("--print-certs").arg(signed)
+        .arg("verify").arg("--print-certs-pem").arg(signed)
         .output().map_err(|e| format!("无法启动签名校验：{e}"))?;
     if !out.status.success() {
         let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(format!("APK 签名校验失败：{detail}"));
     }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut signers = text.lines().filter(|s| s.starts_with("Signer #"))
-        .filter_map(|s| s.split_once(" certificate SHA-256 digest: ").map(|(_, h)| h.trim()));
-    let hash = signers.next().ok_or("无法读取签名证书摘要")?;
-    if signers.next().is_some() || hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("签名证书摘要无效或签名者不唯一".into());
-    }
-    Ok(hash.to_ascii_lowercase())
+    verified_certificate_sha256(&out.stdout)
+}
+
+// Human-readable labels vary between build-tools versions. Hash the DER bytes
+// supplied by a successful apksigner verification, just as the Android client does.
+fn verified_certificate_sha256(output: &[u8]) -> Result<String, String> {
+    use base64::Engine;
+    let text = String::from_utf8_lossy(output);
+    let mut blocks = text.split("-----BEGIN CERTIFICATE-----").skip(1);
+    let (block, _) = blocks.next().and_then(|b| b.split_once("-----END CERTIFICATE-----"))
+        .ok_or("无法读取签名证书")?;
+    if blocks.next().is_some() { return Err("APK 签名证书不唯一".into()); }
+    let encoded = block.split_ascii_whitespace().collect::<String>();
+    let der = base64::engine::general_purpose::STANDARD.decode(encoded)
+        .map_err(|_| "签名证书编码无效")?;
+    if der.is_empty() { return Err("缺少签名证书".into()); }
+    Ok(crate::util::sha256_hex(&der))
+}
+
+#[cfg(test)]
+#[test]
+fn certificate_digest_is_independent_of_tool_labels_and_rejects_ambiguity() {
+    let block = "-----BEGIN CERTIFICATE-----\r\nYWJj\r\n-----END CERTIFICATE-----";
+    assert_eq!(verified_certificate_sha256(format!("Signer details:\n{block}").as_bytes()).unwrap(),
+        crate::util::sha256_hex(b"abc"));
+    assert!(verified_certificate_sha256(block.repeat(2).as_bytes()).is_err());
+    assert!(verified_certificate_sha256(b"no certificate").is_err());
+    assert!(verified_certificate_sha256(block.replace("YWJj", "???").as_bytes()).is_err());
 }
 
 fn sign_apk(paths: &Paths, settings: &Settings, unsigned: &Path, signed: &Path, job: &BakeJob) -> Result<(), String> {

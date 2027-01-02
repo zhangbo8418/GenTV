@@ -140,8 +140,11 @@ jobs:
           mv server/pkg/client/app-synology-unsigned.apk server/pkg/client/gentv-tv.apk
           mv server/pkg/phone-client/app-synology-unsigned.apk server/pkg/client/gentv-phone.apk
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          SIGNER="$(find "$SDK/build-tools" -name apksigner.jar | sort | tail -n 1)"
-          test -n "$SIGNER"
+          SIGNER="$SDK/build-tools/36.0.0/lib/apksigner.jar"
+          if [ ! -f "$SIGNER" ]; then
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
+          fi
+          test -f "$SIGNER"
           mkdir -p server/pkg/apktool
           cp "$SIGNER" server/pkg/apktool/apksigner.jar
       - run: cargo test --locked --manifest-path server/Cargo.toml
