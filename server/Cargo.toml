@@ -6,6 +6,8 @@ description = "Standalone Rust port of the GenTV TV API server"
 license = "MIT"
 
 [dependencies]
+apk-info-axml = "1.1.2"
+tempfile = "3"
 axum = "0.8"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["io"] }

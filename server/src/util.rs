@@ -5,7 +5,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub type HmacSha256 = Hmac<Sha256>;
@@ -22,6 +22,12 @@ pub fn sha256_hex(data: &[u8]) -> String {
     h.update(data);
     hex::encode(h.finalize())
 }
+pub fn file_sha256(path: &Path) -> std::io::Result<String> {
+    let mut digest = Sha256::new();
+    std::io::copy(&mut fs::File::open(path)?, &mut digest)?;
+    Ok(hex::encode(digest.finalize()))
+}
+
 pub fn keyed_digest(key: &[u8], value: &str) -> [u8; 16] {
     let mut mac = HmacSha256::new_from_slice(key).expect("hmac key");
     mac.update(value.as_bytes());
@@ -79,7 +85,15 @@ pub fn stream_file(
     path: &Path, content_type: &'static str, cache: &'static str,
     headers: &HeaderMap, method: &Method, max_bytes: u64,
 ) -> Option<Response> {
-    let meta = fs::symlink_metadata(path).ok()?;
+    if !fs::symlink_metadata(path).ok()?.file_type().is_file() { return None; }
+    stream_open_file(fs::File::open(path).ok()?, content_type, cache, headers, method, max_bytes)
+}
+
+pub fn stream_open_file(
+    mut file: fs::File, content_type: &'static str, cache: &'static str,
+    headers: &HeaderMap, method: &Method, max_bytes: u64,
+) -> Option<Response> {
+    let meta = file.metadata().ok()?;
     if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > max_bytes { return None; }
     let size = meta.len();
     let mtime = meta.modified().ok()
@@ -93,7 +107,6 @@ pub fn stream_file(
         out.headers_mut().insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
         return Some(out);
     }
-    let mut file = fs::File::open(path).ok()?;
     let (status, start, length) = match headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
         Some(spec) if spec.starts_with("bytes=") => match parse_byte_range(&spec[6..], size) {
             Some((start, end)) => (StatusCode::PARTIAL_CONTENT, start, end - start + 1),

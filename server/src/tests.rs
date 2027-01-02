@@ -93,16 +93,19 @@ mod unit {
         fs::create_dir_all(&cfg.state).unwrap();
         let release = json!({"versionName": "3.7.39", "minSdk": 17, "url": "https://x/a.apk"});
         fs::write(cfg.state.join("update.json"), serde_json::to_vec(&release).unwrap()).unwrap();
-        let body = crate::update::load(&cfg, "tv", "GenTV/3.7.20").unwrap();
+        let body = crate::update::load(&cfg, "tv", "GenTV/3.7.20", &Default::default()).unwrap();
         let parsed: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(parsed["minSdk"], 24);
-        let body = crate::update::load(&cfg, "tv", "GenTV/3.7.39").unwrap();
+        let body = crate::update::load(&cfg, "tv", "GenTV/3.7.39", &Default::default()).unwrap();
         let parsed: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(parsed["minSdk"], 17);
+        fs::write(cfg.state.join("update-legacy.json"), br#"{"versionName":"3.6.0"}"#).unwrap();
+        let body = crate::update::load(&cfg, "tv", "GenTV/3.6.0", &Default::default()).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["versionName"], "3.6.0");
         let mut hold = serde_json::Map::new();
         hold.insert("3.7.20".into(), json!({"versionName": "3.7.20"}));
         fs::write(cfg.state.join("update-hold.json"), serde_json::to_vec(&Value::Object(hold)).unwrap()).unwrap();
-        let parsed: Value = serde_json::from_slice(&crate::update::load(&cfg, "tv", "GenTV/3.7.20").unwrap()).unwrap();
+        let parsed: Value = serde_json::from_slice(&crate::update::load(&cfg, "tv", "GenTV/3.7.20", &Default::default()).unwrap()).unwrap();
         assert_eq!(parsed["versionName"], "3.7.20");
     }
 
@@ -255,8 +258,10 @@ mod unit {
         }
         let saved = changed_settings(&settings, &json!({"port":"65535","host":"::1"}), false).unwrap();
         assert_eq!(saved.public_base_url(), "http://[::1]:65535/tv/");
-        let sync = changed_settings(&saved, &json!({"port":1,"official_api":"https://mirror.example.org"}), true).unwrap();
+        let sync = changed_settings(&saved, &json!({"port":1,"official_api":"https://mirror.example.org","proxy_url":"http://proxy.example.org:3128"}), true).unwrap();
         assert_eq!(sync.port, saved.port);
+        assert_eq!(sync.proxy_url, "http://proxy.example.org:3128");
+        assert!(changed_settings(&sync, &json!({"proxy_url":"invalid"}), true).is_err());
         assert_eq!(sync.official_roots(), vec!["https://mirror.example.org/"]);
         let form = admin_fields(&sync);
         assert_eq!(form["port"], 65535);
@@ -348,6 +353,8 @@ mod unit {
         let sf_opts: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
         zip.start_file("META-INF/CERT.SF", sf_opts).unwrap();
         zip.write_all(b"stale signature").unwrap();
+        zip.start_file("META-INF/services/example.Service", sf_opts).unwrap();
+        zip.write_all(b"example.Implementation").unwrap();
         let so_opts: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default()
             .compression_method(zip::CompressionMethod::Stored);
         zip.start_file("lib/arm64-v8a/libgentv.so", so_opts).unwrap();
@@ -356,13 +363,14 @@ mod unit {
         crate::apk::rewrite_apk(&src, &dst, "http://192.168.1.10:18765/tv/\n").unwrap();
         let mut out = zip::ZipArchive::new(fs::File::open(&dst).unwrap()).unwrap();
         assert!(out.by_name("META-INF/CERT.SF").is_err());
+        assert!(out.by_name("META-INF/services/example.Service").is_ok());
         let mut asset = String::new();
         out.by_name(crate::apk::ASSET).unwrap().read_to_string(&mut asset).unwrap();
         assert_eq!(asset, "http://192.168.1.10:18765/tv/\n");
         let mut root_asset = String::new();
         out.by_name(crate::apk::ASSET_ROOT).unwrap().read_to_string(&mut root_asset).unwrap();
         assert_eq!(root_asset, "http://192.168.1.10:18765/tv/\n");
-        let mut so = out.by_name("lib/arm64-v8a/libgentv.so").unwrap();
+        let so = out.by_name("lib/arm64-v8a/libgentv.so").unwrap();
         assert_eq!(so.compression(), zip::CompressionMethod::Stored);
     }
 

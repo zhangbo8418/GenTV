@@ -33,6 +33,14 @@ jobs:
           java-version: '17'
       - run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
         working-directory: launcher
+      - name: Build unsigned Synology tv template
+        run: ./gradlew --no-daemon :app:assembleSynology
+        working-directory: launcher
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gentv-tv-synology
+          path: launcher/app/build/outputs/apk/synology/app-synology-unsigned.apk
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: gentv-tv-debug
@@ -81,6 +89,14 @@ jobs:
             rc=$?
           fi
           exit "$rc"
+      - name: Build unsigned Synology phone template
+        run: ./gradlew --no-daemon :app:assembleSynology
+        working-directory: phone
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gentv-phone-synology
+          path: phone/app/build/outputs/apk/synology/app-synology-unsigned.apk
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: gentv-phone-debug
@@ -113,22 +129,25 @@ jobs:
             syno-toolkit-7.2-${{ matrix.platform }}-
       - uses: actions/download-artifact@v4
         with:
-          name: gentv-tv-debug
+          name: gentv-tv-synology
           path: server/pkg/client
       - uses: actions/download-artifact@v4
         with:
-          name: gentv-phone-debug
+          name: gentv-phone-synology
           path: server/pkg/phone-client
       - name: Prepare APK templates and apksigner
         run: |
-          mv server/pkg/client/app-debug.apk server/pkg/client/gentv-tv.apk
-          mv server/pkg/phone-client/app-debug.apk server/pkg/client/gentv-phone.apk
+          mv server/pkg/client/app-synology-unsigned.apk server/pkg/client/gentv-tv.apk
+          mv server/pkg/phone-client/app-synology-unsigned.apk server/pkg/client/gentv-phone.apk
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           SIGNER="$(find "$SDK/build-tools" -name apksigner.jar | sort | tail -n 1)"
           test -n "$SIGNER"
           mkdir -p server/pkg/apktool
           cp "$SIGNER" server/pkg/apktool/apksigner.jar
-      - run: cargo test --manifest-path server/Cargo.toml
+      - run: cargo test --locked --manifest-path server/Cargo.toml
+      - name: Verify signed update downloads and nested TV installer
+        run: GENTV_TEST_INPUTS="$PWD/server/pkg" cargo test --locked --manifest-path server/Cargo.toml signed_updates_match_downloads_and_embedded_home -- --ignored
+      - run: node --test server/tools/test_admin.mjs
       - name: Build server + CGI + JRE with Synology Toolkit
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

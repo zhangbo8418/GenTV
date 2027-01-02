@@ -74,7 +74,7 @@ pub fn handle(
             apk::bake_if_configured(&paths, &next, job);
             Some(json_response(StatusCode::OK, &json!({
                 "ok": true, "saved": true, "restart_required": restart_required,
-                "settings": admin_fields(&next), "bake": job.status(),
+                "settings": admin_fields(&next), "bake": job.status(), "sync": st.sync.status(),
                 "progress_token": st.issue_progress_token(),
             })))
         }
@@ -108,6 +108,7 @@ pub fn handle(
                 "ok": true,
                 "sync": st.sync.status(),
                 "bake": job.status(),
+                "progress_token": if fast_progress { None } else { Some(st.issue_progress_token()) },
             })))
         }
         (Method::POST, "/api/admin/signing/generate") => {
@@ -117,8 +118,11 @@ pub fn handle(
             }
         }
         (Method::POST, "/api/admin/apk/bake") => {
-            let url = body_json(body).get("url").and_then(Value::as_str)
-                .map(|s| s.trim().to_string()).unwrap_or_else(|| settings.api_base());
+            let mut candidates = settings.clone();
+            if let Some(primary) = body_json(body).get("url").and_then(Value::as_str) {
+                candidates.apk_bake_url = primary.trim().into();
+            }
+            let url = candidates.api_bases().join("\n");
             let mut started = Vec::new();
             let mut errors = Vec::new();
             for kind in apk::ApkKind::ALL {
@@ -212,7 +216,7 @@ pub(crate) fn changed_settings(current: &Settings, incoming: &Value, sync_only: 
     let fields = incoming.as_object().ok_or("配置须为 JSON 对象")?;
     let mut data = json!(current);
     for (key, value) in fields {
-        if sync_only && !matches!(key.as_str(), "official_api" | "official_api_2") { continue; }
+        if sync_only && !matches!(key.as_str(), "official_api" | "official_api_2" | "proxy_url") { continue; }
         if data.get(key).is_none() { continue; }
         data[key] = match key.as_str() {
             "port" | "external_resource_sticky_sec" => {
@@ -238,7 +242,8 @@ fn update_settings(st: &AppState, incoming: &Value, sync_only: bool) -> Result<S
     let mut current = st.settings.write().map_err(|_| busy())?;
     let next = changed_settings(&current, incoming, sync_only)
         .map_err(|err| json_response(StatusCode::BAD_REQUEST, &json!({"ok": false, "error": err})))?;
-    if !sync_only || next.official_api != current.official_api || next.official_api_2 != current.official_api_2 {
+    if !sync_only || next.official_api != current.official_api || next.official_api_2 != current.official_api_2
+        || next.proxy_url != current.proxy_url {
         next.save_current().map_err(|_| busy())?;
         *current = next.clone();
     }

@@ -12,7 +12,7 @@ object UpdateDownload {
     const val MAX_BYTES = 200L * 1024 * 1024
     const val MAX_REDIRECTS = 5
     /** The configured GenTV API base; empty in builds without one, which never download updates. Tests may replace it. */
-    @Volatile var apiBase: String = FixedApi.base
+    @Volatile var apiBase: String = FixedApi.bases.firstOrNull().orEmpty()
 
     fun allowedUrl(url: String): Boolean = apiBase.isNotEmpty() && runCatching {
         val base = URI(apiBase)
@@ -61,16 +61,13 @@ object UpdateDownload {
 
     fun download(info: UpdateInfo, file: File, progress: (Long) -> Unit, active: () -> Unit) {
         require(info.installable)
-        // Refresh the active public address before downloading; tests that override
-        // apiBase directly keep their custom value.
-        val selected = FixedApi.select()
-        if (apiBase == FixedApi.bases.firstOrNull() && selected.isNotEmpty()) apiBase = selected
+        // The manifest always names the primary. Failover affects this request only,
+        // so later checks can still validate the same pinned URL.
+        val primary = apiBase
         var url = info.url
-        for (candidate in FixedApi.bases) {
-            if (url.startsWith(candidate + "releases/") && apiBase != candidate) {
-                url = apiBase + url.substring(candidate.length)
-                break
-            }
+        if (primary == FixedApi.bases.firstOrNull() && url.startsWith(primary + "releases/")) {
+            val selected = FixedApi.select()
+            if (selected in FixedApi.bases) url = selected + url.substring(primary.length)
         }
         var hop = 0
         while (true) {

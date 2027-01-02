@@ -119,7 +119,7 @@
                 <section class="tab" id="tab-sync">
                     <div class="card">
                         <h3>从官方 API 同步资源</h3>
-                        <p class="desc">一键下载官方壁纸、Gen 扩展（含截图与 APK）、应用图标与更新清单到共享目录；已存在的文件会自动跳过。任务在服务端后台执行，关闭页面不会中断，重新打开即可查看完成度。</p>
+                        <p class="desc">先分别同步并校验电视与手机更新包，再下载壁纸、Gen 扩展和应用图标。首次同步包含全部扩展 APK，可能需要较长时间。进度条按文件数推进，传输大文件时另显示文件名和已下载的 MiB。关闭页面后任务仍在后台运行。</p>
                         <div class="field">
                             <label for="official_api">官方 API 地址</label>
                             <div>
@@ -138,7 +138,7 @@
                             <label for="proxy_url">出站代理（可选）</label>
                             <div>
                                 <input id="proxy_url" placeholder="例如 http://127.0.0.1:7890">
-                                <div class="hint">仅供官方资源同步使用，写在配置文件中，不设置环境变量。</div>
+                                <div class="hint">点击「立即同步官方资源」会保存本页的官方 API 地址和代理设置。</div>
                             </div>
                         </div>
                         <div class="actions">
@@ -155,7 +155,7 @@
                 <section class="tab" id="tab-external">
                     <div class="card">
                         <h3>外部资源地址（302 跳转）</h3>
-                        <p class="desc">留空时直接用共享目录提供资源；填写外部地址后，所有资源请求会像 tvbox-repo 一样 302 跳转到该地址，节省 NAS 带宽。本地文件采用流式下发并支持 Range 断点续传，多人同时下载不会把整包读进内存。</p>
+                        <p class="desc">留空时直接用共享目录提供资源；填写外部地址后，除本机签名的应用内更新包外，资源请求会 302 跳转到该地址，节省 NAS 带宽。本地文件采用流式下发并支持 Range 断点续传，多人同时下载不会把整包读进内存。</p>
                         <div class="field">
                             <label for="external_resource_url">外部资源地址</label>
                             <div>
@@ -193,7 +193,7 @@
                             <label for="apk_download_base_url">APK 下载地址（外部 302，可选）</label>
                             <div>
                                 <input id="apk_download_base_url" placeholder="留空 = 由本服务器提供烤包后的 APK">
-                                <div class="hint">与「外部资源地址」同样的本地 / 302 思路：留空时下载页的 APK 与客户端更新包都由本服务器流式下发；填写后 <code>/download/gentv-tv.apk</code>、<code>/download/gentv-phone.apk</code> 会 302 到 <code>{该地址}/gentv-tv.apk</code>、<code>{该地址}/gentv-phone.apk</code>，客户端更新包 <code>/tv/releases/&lt;文件名&gt;.apk</code> 也会 302 到 <code>{该地址}/&lt;文件名&gt;.apk</code>（与下载页同源），可指向 Alist 或 CDN，同样支持多地址与粘性窗口。</div>
+                                <div class="hint">填写后，下载页和普通资源包将按文件名跳转到外部地址。请确保下载页镜像使用同一份签名成品。为保证版本和摘要一致，自建签名的应用内更新包始终由本机提供。</div>
                             </div>
                         </div>
                         <div class="field">
@@ -201,7 +201,7 @@
                             <div>
                                 <span id="tpl-tv" class="badge">电视端模板 —</span>
                                 <span id="tpl-phone" class="badge">手机端模板 —</span>
-                                <div class="hint">套件内置 <code>client/gentv-tv.apk</code> 与 <code>client/gentv-phone.apk</code>；点击「生成 APK」会依次为两端写入地址并重签。</div>
+                                <div class="hint">套件使用不可调试的专用模板。先签名并校验电视端，再将该成品嵌入手机端。自建更新版本取自实际成品，升级模板后请沿用原签名密钥。</div>
                             </div>
                         </div>
                         <div class="field">

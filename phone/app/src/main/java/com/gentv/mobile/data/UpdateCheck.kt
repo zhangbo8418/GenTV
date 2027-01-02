@@ -105,6 +105,8 @@ class UpdateCheck(
                 val hash = o["sha256"]?.jsonPrimitive?.contentOrNull ?: return null
                 val size = o["size_bytes"]?.jsonPrimitive?.longOrNull ?: return null
                 val sdk = o["min_sdk"]?.jsonPrimitive?.intOrNull ?: return null
+                val packageName = o["packageName"]?.jsonPrimitive?.contentOrNull
+                if (packageName != null && packageName != com.gentv.mobile.BuildConfig.APPLICATION_ID) return null
                 if (parts(version) == null || sdk < 26) return null
                 return UpdateInfo(version, url, code, hash, size, sdk).takeIf { it.installable }
             }

@@ -59,6 +59,15 @@ android {
             // Debug builds keep every ABI so any emulator still runs them.
             ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         }
+        // Unsigned release variant for local DSM signing. Keep the existing package
+        // identity so the same NAS key can still update an installed companion.
+        create("synology") {
+            initWith(getByName("release"))
+            isDebuggable = false
+            signingConfig = null
+            applicationIdSuffix = ".debug"
+            matchingFallbacks += "release"
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -72,7 +81,11 @@ android {
         resources.excludes += setOf("META-INF/versions/9/OSGI-INF/MANIFEST.MF", "META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*")
     }
     testOptions { unitTests.isIncludeAndroidResources = true }
-    sourceSets["main"].assets.setSrcDirs(listOf("../framework/assets", "build/generated/lists", "build/generated/homes"))
+    sourceSets["main"].assets.setSrcDirs(listOf("../framework/assets", "build/generated/lists"))
+    // The NAS injects its verified, signed TV client into the Synology template.
+    for (variant in listOf("debug", "release")) {
+        sourceSets.getByName(variant).assets.srcDir("build/generated/homes")
+    }
     sourceSets["main"].res.srcDir("../framework/resources")
 }
 
@@ -159,7 +172,7 @@ val buildHomeAssets by tasks.registering(Exec::class) {
     environment("JAVA_HOME", System.getProperty("java.home"))
     environment("GENTV_API_BASE_URL", apiBaseUrl)
 }
-tasks.named("preBuild") { dependsOn(buildHomeAssets) }
+tasks.matching { it.name in setOf("preDebugBuild", "preReleaseBuild") }.configureEach { dependsOn(buildHomeAssets) }
 tasks.withType<Test>().configureEach {
     systemProperty("gentv.upstream", rootProject.file("framework/data").absolutePath)
 }

@@ -58,6 +58,13 @@ class UpdateDownloadTest {
         assertNull(UpdateCheck.parse(body.replace("\"size_bytes\":${bytes.size}", "\"size_bytes\":0")))
     }
 
+    @Test fun updateMustMatchTheInstalledPackageWhenDeclared() {
+        val body = """{"packageName":"${BuildConfig.APPLICATION_ID}","version":"1.0.0","version_code":12,"apk_url":"${info().url}","sha256":"${info().sha256}","size_bytes":${bytes.size},"min_sdk":26}"""
+        assertEquals(info(), UpdateCheck.parse(body))
+        assertNull(UpdateCheck.parse(body.replace(BuildConfig.APPLICATION_ID, "other.app")))
+        assertNull(UpdateCheck.parse(body.replace("1.0.0", "1.0.0-debug")))
+    }
+
     @Test fun redirectTargetsMustBePlainHttpOrHttps() {
         assertTrue(UpdateDownload.redirectAllowed("http://192.168.1.20:5246/d/GenTV/apk/gentv-phone.apk"))
         assertTrue(UpdateDownload.redirectAllowed("https://alist.example.com/d/gentv-phone.apk"))

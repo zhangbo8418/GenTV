@@ -2,6 +2,7 @@ mod admin;
 mod analytics;
 mod apk;
 mod app_icons;
+mod baked;
 mod config;
 mod extensions;
 mod http;

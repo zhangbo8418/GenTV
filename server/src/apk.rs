@@ -1,4 +1,5 @@
 use crate::config::Config;
+use crate::baked::{Release, HOME, HOME_MANIFEST};
 use crate::settings::Settings;
 use crate::util::atomic_write;
 use serde::Serialize;
@@ -222,8 +223,7 @@ impl BakeJob {
         if !paths.can_bake(&settings, kind) {
             return Err(format!("缺少{}模板或签名工具（{}）", kind.label(), paths.template(kind).display()));
         }
-        let mut immediate: Option<QueuedBake> = None;
-        {
+        let immediate = {
             let mut guard = self.0.lock().map_err(|_| "任务状态不可用".to_string())?;
             if guard.status.running {
                 let same_running = guard.status.kind == kind.key() && guard.status.url == url;
@@ -233,24 +233,21 @@ impl BakeJob {
                 guard.status.message = format!("{}排队中，当前任务结束后自动开始…", kind.label());
                 return Ok(());
             }
-            immediate = Some(QueuedBake { paths, settings, url, kind });
-        }
-        if let Some(next) = immediate {
-            self.launch(next);
-        }
+            let next = QueuedBake { paths, settings, url, kind };
+            Self::prepare(&mut guard, &next);
+            next
+        };
+        self.spawn(immediate);
         Ok(())
     }
-    fn launch(&self, job: QueuedBake) {
+    fn prepare(guard: &mut BakeInner, job: &QueuedBake) {
         let now = chrono::Utc::now().timestamp_millis();
-        if let Ok(mut guard) = self.0.lock() {
-            let mut status = BakeStatus { running: true, kind: job.kind.key().to_string(),
-                url: job.url.clone(), phase: "queue".into(), percent: 1,
-                message: format!("{}排队中…", job.kind.label()), error: String::new(),
-                updated_at: now, started_at: now, finished_at: 0, elapsed_ms: 0, logs: Vec::new() };
-            push_log(&mut status, format!("开始生成{}，目标地址 {}", job.kind.label(), job.url));
-            guard.status = status;
-        }
-        self.spawn(job);
+        let mut status = BakeStatus { running: true, kind: job.kind.key().to_string(),
+            url: job.url.clone(), phase: "queue".into(), percent: 1,
+            message: format!("{}排队中…", job.kind.label()), error: String::new(),
+            updated_at: now, started_at: now, finished_at: 0, elapsed_ms: 0, logs: Vec::new() };
+        push_log(&mut status, format!("开始生成{}，目标地址 {}", job.kind.label(), job.url));
+        guard.status = status;
     }
     fn spawn(&self, job: QueuedBake) {
         let worker = self.clone();
@@ -277,11 +274,14 @@ impl BakeJob {
                         push_log(&mut guard.status, format!("失败：{e}"));
                     }
                 }
-                if guard.queue.is_empty() { None } else { Some(guard.queue.remove(0)) }
+                if guard.queue.is_empty() { None } else {
+                    let next = guard.queue.remove(0);
+                    Self::prepare(&mut guard, &next);
+                    Some(next)
+                }
             } else { None };
-            let _ = result;
             if let Some(next) = next {
-                worker.launch(next);
+                worker.spawn(next);
             }
         });
     }
@@ -295,15 +295,20 @@ pub fn bake_sync(paths: &Paths, settings: &Settings, url: &str, kind: ApkKind, j
     if !template.is_file() { return Err(format!("缺少{label}模板：{}", template.display())); }
     std::fs::create_dir_all(&paths.tmp).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&paths.data).map_err(|e| e.to_string())?;
-    let work = paths.tmp.join(format!("gentv-apk-bake-{}", kind.key()));
-    let _ = std::fs::remove_dir_all(&work);
-    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let work = tempfile::tempdir_in(&paths.tmp).map_err(|e| e.to_string())?;
+    let home = if kind == ApkKind::Phone {
+        let tv = paths.output(ApkKind::Tv);
+        let release = Release::inspect(paths, &tv, ApkKind::Tv)
+            .map_err(|e| format!("请先生成并验证电视端 APK：{e}"))?;
+        if release.bases != url { return Err("电视端成品地址不同，请先重新生成电视端".into()); }
+        Some((tv, release))
+    } else { None };
 
     let tpl_size = std::fs::metadata(&template).map(|m| m.len()).unwrap_or(0);
     job.stage("rewrite", 6, format!("读取{label}模板（{} KB），准备写入服务器地址", (tpl_size + 1023) / 1024));
 
-    let unsigned = work.join("unsigned.apk");
-    rewrite_apk_progress(&template, &unsigned, &(url.to_string() + "\n"), |done, total| {
+    let unsigned = work.path().join("unsigned.apk");
+    rewrite_apk_progress(&template, &unsigned, &(url.to_string() + "\n"), home.as_ref(), |done, total| {
         let pct = 8 + ((done * 40) / total.max(1)) as i32;
         job.progress(pct, format!("写入服务器地址… 条目 {done}/{total}"));
     }).map_err(|e| format!("改写 APK 失败：{e}"))?;
@@ -314,37 +319,40 @@ pub fn bake_sync(paths: &Paths, settings: &Settings, url: &str, kind: ApkKind, j
         return Err(format!("缺少签名密钥库：{}（请先点击“生成签名”）", paths.keystore(settings).display()));
     }
 
-    let signed = work.join("signed.apk");
+    // Always stage on the destination filesystem, even if TMPDIR is another volume.
+    let stage = tempfile::tempdir_in(&paths.data).map_err(|e| e.to_string())?;
+    let signed = stage.path().join("signed.apk");
     job.stage("sign", 58, "调用 apksigner 签名（v1 + v2 + v3）…");
     sign_apk(paths, settings, &unsigned, &signed, job)?;
     job.stage("sign", 86, "APK 签名完成");
 
     job.stage("verify", 90, "校验签名结果…");
-    verify_apk(paths, &signed)?;
-    let size = std::fs::metadata(&signed).map(|m| m.len()).unwrap_or(0);
-    if size == 0 { return Err("签名后的 APK 为空".into()); }
-    job.stage("verify", 94, format!("校验通过，{label}大小 {} KB", (size + 1023) / 1024));
+    let release = Release::inspect(paths, &signed, kind)?;
+    if release.bases != url { return Err("成品服务器地址与任务不匹配".into()); }
+    if let Some((_, tv)) = &home {
+        if release.signer != tv.signer { return Err("电视与手机成品签名不一致".into()); }
+    }
+    job.stage("verify", 94, format!("校验通过，{} 字节", std::fs::metadata(&signed).map_err(|e| e.to_string())?.len()));
 
     job.stage("install", 96, format!("写入{label}成品并更新下载页…"));
-    std::fs::rename(&signed, &output)
-        .or_else(|_| std::fs::copy(&signed, &output).map(|_| ()))
-        .map_err(|e| format!("保存 APK 失败：{e}"))?;
+    std::fs::rename(&signed, &output).map_err(|e| format!("保存 APK 失败：{e}"))?;
     atomic_write(&paths.marker(kind), url.as_bytes(), 0o644).map_err(|e| e.to_string())?;
-    let _ = std::fs::remove_dir_all(&work);
+    let hash = crate::util::file_sha256(&template).map_err(|e| e.to_string())?;
+    atomic_write(&paths.marker(kind).with_extension("sha256"), hash.as_bytes(), 0o644).map_err(|e| e.to_string())?;
     Ok(())
 }
 
 /// Rewrite the pinned API URL asset, dropping stale v1 signatures and keeping native .so uncompressed.
 pub fn rewrite_apk(src: &Path, dst: &Path, content: &str) -> std::io::Result<()> {
-    rewrite_apk_progress(src, dst, content, |_, _| {})
+    rewrite_apk_progress(src, dst, content, None, |_, _| {})
 }
 
 /// Same as [`rewrite_apk`] but reports `(processed_entries, total_entries)` so the
 /// admin console can show a live progress bar while the zip is rewritten.
 /// The pinned URL is written both to `assets/gentv_fixed_api_url.txt` and to the
 /// APK root `gentv_fixed_api_url.txt` (the name Android's class loader resolves).
-pub fn rewrite_apk_progress(
-    src: &Path, dst: &Path, content: &str, mut on_progress: impl FnMut(usize, usize),
+fn rewrite_apk_progress(
+    src: &Path, dst: &Path, content: &str, home: Option<&(PathBuf, Release)>, mut on_progress: impl FnMut(usize, usize),
 ) -> std::io::Result<()> {
     let mut zin = ZipArchive::new(std::fs::File::open(src)?)?;
     let total = zin.len();
@@ -356,13 +364,21 @@ pub fn rewrite_apk_progress(
     for i in 0..total {
         let mut entry = zin.by_index(i)?;
         let name = entry.name().to_string();
-        if name.starts_with("META-INF/") { continue; }
+        // Keep runtime service descriptors and licences. Only old JAR signatures are stale.
+        let signature = name.strip_prefix("META-INF/").is_some_and(|file| {
+            !file.contains('/') && (file == "MANIFEST.MF" || file.starts_with("SIG-")
+                || [".SF", ".RSA", ".DSA", ".EC"].iter().any(|ext| file.ends_with(ext)))
+        });
+        if signature || (home.is_some() && matches!(name.as_str(), HOME | HOME_MANIFEST)) { continue; }
         let method = if name.starts_with("lib/") && name.ends_with(".so") {
             CompressionMethod::Stored
         } else { entry.compression() };
         let mut opts: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default()
             .compression_method(method)
             .unix_permissions(entry.unix_mode().unwrap_or(0o644));
+        if method == CompressionMethod::Stored {
+            opts = opts.with_alignment(if name.ends_with(".so") { 16384 } else { 4 });
+        }
         if let Some(mtime) = entry.last_modified() { opts = opts.last_modified_time(mtime); }
         if name == ASSET || name == ASSET_ROOT {
             if name == ASSET { found = true; } else { found_root = true; }
@@ -382,22 +398,50 @@ pub fn rewrite_apk_progress(
         zout.start_file(ASSET_ROOT, asset_opts)?;
         zout.write_all(content.as_bytes())?;
     }
+    if let Some((tv, release)) = home {
+        // The installer reads both assets. Never ship a debug or unsigned launcher inside the phone.
+        use sha2::{Digest, Sha256};
+        zout.start_file(HOME, zip::write::SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Stored).with_alignment(4))?;
+        let mut digest = Sha256::new();
+        let mut input = std::fs::File::open(tv)?;
+        let mut buf = [0; 65536];
+        loop {
+            let n = input.read(&mut buf)?;
+            if n == 0 { break; }
+            digest.update(&buf[..n]);
+            zout.write_all(&buf[..n])?;
+        }
+        if hex::encode(digest.finalize()) != release.hash {
+            return Err(std::io::Error::other("电视端成品已更换，请重试"));
+        }
+        zout.start_file(HOME_MANIFEST, asset_opts)?;
+        let metadata = json!({"sourceBuilt":true, "signing":"self-hosted", "sha256":{"gentv-home.apk":release.hash}});
+        serde_json::to_writer(&mut zout, &metadata)?;
+    }
     zout.finish()?;
     on_progress(total.max(1), total.max(1));
     Ok(())
 }
 
-fn verify_apk(paths: &Paths, signed: &Path) -> Result<(), String> {
-    if !paths.apksigner.is_file() { return Ok(()); }
+pub(crate) fn verify_apk(paths: &Paths, signed: &Path) -> Result<String, String> {
+    if !paths.apksigner.is_file() { return Err("缺少 apksigner，无法校验成品".into()); }
     let out = Command::new(&paths.java)
         .arg("-jar").arg(&paths.apksigner)
-        .arg("verify").arg("--verbose").arg(signed)
+        .arg("verify").arg("--verbose").arg("--print-certs").arg(signed)
         .output().map_err(|e| format!("无法启动签名校验：{e}"))?;
     if !out.status.success() {
         let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(format!("APK 签名校验失败：{detail}"));
     }
-    Ok(())
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut signers = text.lines().filter(|s| s.starts_with("Signer #"))
+        .filter_map(|s| s.split_once(" certificate SHA-256 digest: ").map(|(_, h)| h.trim()));
+    let hash = signers.next().ok_or("无法读取签名证书摘要")?;
+    if signers.next().is_some() || hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("签名证书摘要无效或签名者不唯一".into());
+    }
+    Ok(hash.to_ascii_lowercase())
 }
 
 fn sign_apk(paths: &Paths, settings: &Settings, unsigned: &Path, signed: &Path, job: &BakeJob) -> Result<(), String> {
@@ -424,16 +468,18 @@ fn sign_apk(paths: &Paths, settings: &Settings, unsigned: &Path, signed: &Path, 
             .arg("sign")
             .arg("--ks").arg(&ks)
             .arg("--ks-key-alias").arg("gentv")
-            .arg("--ks-pass").arg(format!("pass:{pass}"))
-            .arg("--key-pass").arg(format!("pass:{pass}"))
+            .env("GENTV_SIGNING_PASS", &pass)
+            .arg("--ks-pass").arg("env:GENTV_SIGNING_PASS")
+            .arg("--key-pass").arg("env:GENTV_SIGNING_PASS")
             .arg("--v1-signing-enabled").arg("true")
             .arg("--v2-signing-enabled").arg("true")
             .arg("--v3-signing-enabled").arg("true")
             .arg("--out").arg(signed)
             .arg(unsigned)
-            .output().map_err(|e| format!("无法启动 Java 签名：{e}"))?;
+            .output();
         stop.store(true, Ordering::Relaxed);
         let _ = ticker.join();
+        let out = out.map_err(|e| format!("无法启动 Java 签名：{e}"))?;
         if !out.status.success() {
             return Err(format!("APK 签名失败：{}", String::from_utf8_lossy(&out.stderr).trim()));
         }
@@ -465,7 +511,7 @@ pub fn generate_signing(paths: &Paths, settings: &Settings) -> Result<Value, Str
     let ks = paths.keystore(settings);
     let pass = paths.pass();
     let run = |args: Vec<&str>| -> Result<(), String> {
-        let out = Command::new("openssl").args(&args).output()
+        let out = Command::new("openssl").args(&args).env("GENTV_SIGNING_PASS", &pass).output()
             .map_err(|e| format!("无法调用 openssl：{e}"))?;
         if !out.status.success() {
             return Err(format!("openssl {} 失败：{}", args.first().copied().unwrap_or(""),
@@ -481,7 +527,7 @@ pub fn generate_signing(paths: &Paths, settings: &Settings) -> Result<Value, Str
         "-in", key_pem.to_str().unwrap_or(""), "-out", pk8.to_str().unwrap_or("")])?;
     run(vec!["pkcs12", "-export", "-inkey", key_pem.to_str().unwrap_or(""),
         "-in", cert.to_str().unwrap_or(""), "-out", ks.to_str().unwrap_or(""),
-        "-name", "gentv", "-passout", &format!("pass:{pass}")])?;
+        "-name", "gentv", "-passout", "env:GENTV_SIGNING_PASS"])?;
     let _ = std::fs::remove_file(&key_pem);
     let fp = cert_fingerprint(&cert)?;
     Ok(json!({ "ok": true, "fingerprint": fp, "keystore": ks.to_string_lossy(), "certificate": cert.to_string_lossy() }))
@@ -525,6 +571,12 @@ pub fn normalize_baked_urls(raw: &str) -> Result<String, String> {
         if !(line.starts_with("http://") || line.starts_with("https://")) {
             return Err(format!("服务器地址须以 http:// 或 https:// 开头：{line}"));
         }
+        let parsed = url::Url::parse(line).map_err(|_| "服务器地址无效")?;
+        if !parsed.has_host() || !parsed.username().is_empty() || parsed.password().is_some()
+            || parsed.fragment().is_some() || parsed.query().is_some() || line.contains(['%', '\\'])
+            || line.chars().any(char::is_whitespace) || line.split('/').any(|p| p == "." || p == "..") {
+            return Err("请填写不含凭据、查询参数或片段的服务器地址".into());
+        }
         let mut s = line.trim_end_matches('/').to_string();
         if !s.ends_with("/tv") && !s.contains("/tv/") { s.push_str("/tv"); }
         s.push('/');
@@ -539,15 +591,14 @@ pub fn normalize_baked_urls(raw: &str) -> Result<String, String> {
 pub fn bake_if_configured(paths: &Paths, settings: &Settings, job: &BakeJob) {
     if !paths.keystore(settings).is_file() { return; }
     let Ok(url) = normalize_baked_urls(&settings.api_bases().join("\n")) else { return; };
+    let mut refresh_phone = false;
     for kind in ApkKind::ALL {
         if !paths.can_bake(settings, kind) { continue; }
         let (ready, _, prev) = baked_info(paths, kind);
-        let template_newer = match (std::fs::metadata(paths.template(kind)).and_then(|m| m.modified()),
-                                    std::fs::metadata(paths.output(kind)).and_then(|m| m.modified())) {
-            (Ok(t), Ok(o)) => t > o,
-            _ => false,
-        };
-        if ready && prev == url && !template_newer { continue; }
+        let prior = std::fs::read_to_string(paths.marker(kind).with_extension("sha256")).ok();
+        let same_template = prior.is_some() && crate::util::file_sha256(&paths.template(kind)).ok() == prior;
+        if ready && prev == url && same_template && !refresh_phone { continue; }
+        if kind == ApkKind::Tv { refresh_phone = true; }
         let _ = job.start(paths.clone(), settings.clone(), url.clone(), kind);
     }
 }

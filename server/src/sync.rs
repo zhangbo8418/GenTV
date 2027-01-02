@@ -3,11 +3,14 @@ use crate::settings::Settings;
 use crate::util::atomic_write;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::io::{Read, Write};
+use std::io::Write;
+use sha2::{Digest, Sha256};
+#[cfg(test)]
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 /// Idle read timeout: a stalled connection fails in 25s instead of hanging the sync forever.
@@ -45,10 +48,16 @@ impl Default for SyncStatus {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct SyncJob {
     status: Arc<Mutex<SyncStatus>>,
-    cancel: Arc<AtomicBool>,
+    cancel: tokio::sync::watch::Sender<bool>,
+}
+
+impl Default for SyncJob {
+    fn default() -> Self {
+        Self { status: Default::default(), cancel: tokio::sync::watch::channel(false).0 }
+    }
 }
 
 impl SyncJob {
@@ -71,35 +80,42 @@ impl SyncJob {
         }
     }
     pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel.send_replace(true);
         self.log("正在停止同步…".into());
     }
-    fn cancelled(&self) -> bool { self.cancel.load(Ordering::Relaxed) }
+    fn cancelled(&self) -> bool { *self.cancel.borrow() }
     pub fn start(&self, cfg: Config, settings: Settings) -> Result<(), String> {
         {
             let mut guard = self.status.lock().map_err(|_| "同步状态不可用".to_string())?;
             if guard.running { return Err("正在同步官方资源，请稍后重试".into()); }
+            self.cancel.send_replace(false);
             *guard = SyncStatus { running: true, phase: "queue".into(), percent: 0,
                 message: "准备同步…".into(), api: settings.official_root(),
                 updated_at: chrono::Utc::now().timestamp_millis(), ..Default::default() };
         }
-        self.cancel.store(false, Ordering::Relaxed);
         let job = self.clone();
         std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()
-                .map_err(|e| e.to_string());
-            let result = match rt {
-                Ok(rt) => rt.block_on(sync_all(&cfg, &settings, &job)),
-                Err(e) => Err(e),
-            };
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                    .map_err(|e| e.to_string())?;
+                rt.block_on(async {
+                    // Drop all requests (including idle sockets) and their temporary files on stop.
+                    let mut stop = job.cancel.subscribe();
+                    tokio::select! {
+                        biased;
+                        _ = stop.wait_for(|cancel| *cancel) => Err("同步已取消".into()),
+                        result = sync_all(&cfg, &settings, &job) => result,
+                    }
+                })
+            })).unwrap_or_else(|_| Err("同步任务异常中止，请检查当前阶段的上游数据".into()));
             job.set(|s| {
                 s.running = false;
                 match &result {
                     Ok((files, bytes, errors)) => {
                         s.percent = 100; s.files = *files; s.bytes = *bytes; s.errors = *errors;
-                        if *files == 0 && *errors > 0 {
+                        if *errors > 0 {
                             s.phase = "error".into();
-                            s.message = format!("同步失败：{errors} 个请求全部失败，请查看错误日志（官方 API 无法访问或地址填写错误）");
+                            s.message = format!("同步结束：{files} 个文件成功，{errors} 项失败，请查看错误日志");
                         } else {
                             s.phase = "done".into();
                             s.message = format!("同步完成：{files} 个文件，{:.1} MB，{errors} 个失败", *bytes as f64 / 1048576.0);
@@ -142,11 +158,14 @@ fn err_chain(e: &dyn std::error::Error) -> String {
 }
 
 async fn fetch_json(client: &reqwest::Client, url: &str) -> Result<Value, String> {
-    let body = client.get(url).send().await
-        .map_err(|e| format!("{url}: {}", err_chain(&e)))?
-        .error_for_status().map_err(|e| format!("{url}: {e}"))?
-        .bytes().await.map_err(|e| format!("{url}: {}", err_chain(&e)))?;
-    if body.len() > MAX_JSON { return Err(format!("{url}: 响应过大")); }
+    let mut response = client.get(url).send().await
+        .map_err(|e| format!("{url}: {}", err_chain(&e.without_url())))?
+        .error_for_status().map_err(|e| format!("{url}: {}", e.without_url()))?;
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| format!("{url}: {}", err_chain(&e.without_url())))? {
+        if body.len() + chunk.len() > MAX_JSON { return Err(format!("{url}: 响应过大")); }
+        body.extend_from_slice(&chunk);
+    }
     serde_json::from_slice(&body).map_err(|e| format!("{url}: JSON 无效: {e}"))
 }
 
@@ -208,9 +227,25 @@ struct Counter { files: usize, bytes: u64, errors: usize }
 #[derive(Clone)]
 struct DownloadTask { url: String, path: PathBuf, limit: usize }
 
-/// Stream one URL to `path` (via a `.part` file) without buffering the whole body in memory.
-async fn fetch_to_file(client: &reqwest::Client, url: &str, path: &Path, limit: usize) -> Result<u64, String> {
-    let mut resp = client.get(url).send().await.map_err(|e| err_chain(&e))?;
+struct Progress<'a> {
+    job: &'a SyncJob,
+    phase: &'a str,
+    done: &'a AtomicUsize,
+    total: usize,
+}
+
+struct ExpectedApk {
+    size: u64,
+    hash: String,
+}
+
+/// The temporary file is removed on error, cancellation or failed rename.
+async fn fetch_to_file(
+    client: &reqwest::Client, task: &DownloadTask, progress: &Progress<'_>, expected: Option<&ExpectedApk>,
+) -> Result<u64, String> {
+    let path = &task.path;
+    let limit = task.limit;
+    let mut resp = client.get(&task.url).send().await.map_err(|e| err_chain(&e.without_url()))?;
     let status = resp.status();
     if !status.is_success() { return Err(format!("HTTP {status}")); }
     if let Some(len) = resp.content_length() {
@@ -218,54 +253,71 @@ async fn fetch_to_file(client: &reqwest::Client, url: &str, path: &Path, limit: 
     }
     if let Some(parent) = path.parent() { std::fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("download");
-    let tmp = path.with_file_name(format!(".{name}.part"));
-    let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-    let mut total: u64 = 0;
-    loop {
-        let chunk = match resp.chunk().await {
-            Ok(Some(chunk)) => chunk,
-            Ok(None) => break,
-            Err(e) => { drop(file); let _ = std::fs::remove_file(&tmp); return Err(format!("读取超时或中断: {}", err_chain(&e))); }
-        };
-        total += chunk.len() as u64;
-        if total > limit as u64 {
-            drop(file); let _ = std::fs::remove_file(&tmp);
-            return Err("文件超过大小上限".into());
-        }
-        if let Err(e) = file.write_all(&chunk) {
-            drop(file); let _ = std::fs::remove_file(&tmp);
-            return Err(e.to_string());
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap()).map_err(|e| e.to_string())?;
+    let mut downloaded = 0u64;
+    let mut digest = Sha256::new();
+    let mut last_progress = Instant::now();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| format!("读取超时或中断: {}", err_chain(&e.without_url())))? {
+        downloaded += chunk.len() as u64;
+        if downloaded > limit as u64 { return Err("文件超过大小上限".into()); }
+        file.write_all(&chunk).map_err(|e| e.to_string())?;
+        if expected.is_some() { digest.update(&chunk); }
+        if last_progress.elapsed() >= Duration::from_secs(1) {
+            let completed = progress.done.load(Ordering::Relaxed);
+            progress.job.set(|s| {
+                s.phase = progress.phase.into();
+                s.message = format!("{} {completed}/{} · {name} ({:.1} MiB)",
+                    progress.phase, progress.total, downloaded as f64 / 1048576.0);
+            });
+            last_progress = Instant::now();
         }
     }
-    drop(file);
-    if total == 0 { let _ = std::fs::remove_file(&tmp); return Err("空响应".into()); }
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
-    Ok(total)
+    if downloaded == 0 { return Err("空响应".into()); }
+    if let Some(expected) = expected {
+        if downloaded != expected.size { return Err("更新包大小不匹配".into()); }
+        if hex::encode(digest.finalize()) != expected.hash { return Err("更新包 SHA-256 不匹配".into()); }
+    }
+    if progress.job.cancelled() { return Err("同步已取消".into()); }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.as_file().set_permissions(std::fs::Permissions::from_mode(0o644)).map_err(|e| e.to_string())?;
+    }
+    file.persist(path).map_err(|e| e.error.to_string())?;
+    Ok(downloaded)
 }
 
 async fn download_one(
-    client: &reqwest::Client, task: &DownloadTask, counter: &Arc<Mutex<Counter>>, job: &SyncJob,
-) {
-    if matches!(crate::util::regular_size(&task.path), Ok(n) if n > 0 && n <= task.limit as u64) {
-        counter.lock().map(|mut c| c.files += 1).ok();
-        return;
+    client: &reqwest::Client, task: &DownloadTask, progress: &Progress<'_>, expected: Option<&ExpectedApk>,
+) -> Result<u64, String> {
+    if let Ok(size) = crate::util::regular_size(&task.path) {
+        let cached = match expected {
+            Some(apk) => size == apk.size && crate::util::file_sha256(&task.path).is_ok_and(|h| h == apk.hash),
+            None => size > 0 && size <= task.limit as u64,
+        };
+        if cached { return Ok(0); }
     }
     let mut last = String::new();
     for attempt in 0..2 {
-        if job.cancelled() { return; }
-        match fetch_to_file(client, &task.url, &task.path, task.limit).await {
-            Ok(bytes) => {
-                if let Ok(mut c) = counter.lock() { c.files += 1; c.bytes += bytes; }
-                return;
-            }
+        if progress.job.cancelled() { return Err("同步已取消".into()); }
+        match fetch_to_file(client, task, progress, expected).await {
+            Ok(bytes) => return Ok(bytes),
             Err(e) => {
                 last = e;
                 if attempt == 0 { tokio::time::sleep(Duration::from_secs(1)).await; }
             }
         }
     }
-    counter.lock().map(|mut c| c.errors += 1).ok();
-    job.log(format!("下载失败 {}: {last}", task.url));
+    Err(format!("下载失败 {}: {last}", task.path.display()))
+}
+
+impl Counter {
+    fn record(&mut self, result: Result<u64, String>, job: &SyncJob) {
+        match result {
+            Ok(bytes) => { self.files += 1; self.bytes += bytes; }
+            Err(e) => { self.errors += 1; job.log(e); }
+        }
+    }
 }
 
 /// Download many files with bounded concurrency and live progress reporting.
@@ -289,7 +341,9 @@ async fn download_all(
         let phase = phase.to_string();
         set.spawn(async move {
             let _guard = permit.acquire_owned().await;
-            download_one(&client, &task, &counter, &job).await;
+            let progress = Progress { job: &job, phase: &phase, done: &done, total };
+            let result = download_one(&client, &task, &progress, None).await;
+            if let Ok(mut c) = counter.lock() { c.record(result, &job); }
             let n = done.fetch_add(1, Ordering::Relaxed) + 1;
             if n % 3 == 0 || n == total {
                 let name = task.path.file_name().and_then(|s| s.to_str()).unwrap_or("");
@@ -301,27 +355,186 @@ async fn download_all(
             }
         });
     }
-    while set.join_next().await.is_some() {}
+    while let Some(result) = set.join_next().await {
+        if let Err(e) = result {
+            if let Ok(mut c) = counter.lock() { c.record(Err(format!("下载任务中断: {e}")), job); }
+        }
+    }
 }
 
-fn save_json(path: &Path, value: &Value) {
-    if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
-    let _ = atomic_write(path, &serde_json::to_vec_pretty(value).unwrap_or_default(), 0o644);
+fn save_json(path: &Path, value: &Value) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    atomic_write(path, &bytes, 0o644).map_err(|e| format!("写入 {} 失败: {e}", path.display()))
+}
+
+fn update_manifest_contract(platform: &str) -> (&'static str, &'static str, &'static str) {
+    match platform {
+        "tv" => ("update.json", "url", "versionCode"),
+        "mobile" => ("update-mobile.json", "apk_url", "version_code"),
+        _ => unreachable!("unsupported update platform"),
+    }
+}
+
+fn update_task(cfg: &Config, root: &str, platform: &str, value: &Value) -> Option<(DownloadTask, ExpectedApk)> {
+    let (_, url_key, version_key) = update_manifest_contract(platform);
+    let tv = platform == "tv";
+    let valid_hash = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let version = value[version_key].as_u64()?;
+    let version_name = value[if tv { "versionName" } else { "version" }].as_str()?;
+    let sdk = value[if tv { "minSdk" } else { "min_sdk" }].as_u64()?;
+    let hash = value["sha256"].as_str()?.to_ascii_lowercase();
+    let size = value[if tv { "sizeBytes" } else { "size_bytes" }].as_u64()?;
+    let limit = (if tv { 128 } else { 200 }) * 1024 * 1024;
+    if !valid_hash(&hash) || version == 0 || size == 0 || size > limit as u64
+        || version_name.is_empty() || sdk == 0 { return None; }
+    if tv {
+        if value["packageName"] != "com.gentv.tv" || !valid_hash(value["signingCertificateSha256"].as_str()?)
+            || value.get("minSupportedVersionCode").is_some_and(|v| v.as_u64().is_none_or(|n| n > version)) {
+            return None;
+        }
+    } else if sdk < 26 || value.get("packageName").is_some_and(|p| p != "com.gentv.mobile")
+        || !crate::update::numeric_version(version_name) || value["draft"] == true || value["prerelease"] == true {
+        return None;
+    }
+    let url = url::Url::parse(root).ok()?.join(value[url_key].as_str()?).ok()?;
+    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() { return None; }
+    let name = url.path_segments()?.next_back()?;
+    if !name.ends_with(".apk") || name.len() <= 4 || name.starts_with(crate::baked::PREFIX)
+        || !name.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)) { return None; }
+    let mut path = cfg.releases_dir().join(name);
+    // Upstreams can reuse a name for a different build. Never overwrite the APK
+    // referenced by a previous manifest before its replacement commits.
+    if let Ok(old) = std::fs::read(cfg.state.join(update_manifest_contract(platform).0)) {
+        if let Ok(previous) = serde_json::from_slice::<Value>(&old) {
+            if previous[url_key].as_str().and_then(basename).as_deref() == Some(name)
+                && !previous["sha256"].as_str().is_some_and(|h| h.eq_ignore_ascii_case(&hash)) {
+                path = cfg.releases_dir().join(format!("gentv-{platform}-{hash}.apk"));
+            }
+        }
+    }
+    Some((DownloadTask { url: url.into(), path, limit }, ExpectedApk { size, hash }))
+}
+
+// Each platform commits its own manifest only after the referenced payload is complete.
+// A bad upstream or interrupted download must leave the last usable release in place.
+async fn sync_update(
+    cfg: &Config, roots: &[String], platform: &str, json_client: &reqwest::Client,
+    download_client: &reqwest::Client, progress: &Progress<'_>,
+) -> Result<u64, String> {
+    let (file, url_key, _) = update_manifest_contract(platform);
+    let job = progress.job;
+    for root in roots {
+        if job.cancelled() { return Err("同步已取消".into()); }
+        let url = format!("{root}update?platform={platform}");
+        let mut value = match fetch_json(json_client, &url).await {
+            Ok(v) => v,
+            Err(e) => { job.log(e); continue; }
+        };
+        let Some((task, expected)) = update_task(cfg, root, platform, &value) else {
+            job.log(format!("{platform} 更新清单无效，检查版本、包名、地址、大小和摘要"));
+            continue;
+        };
+        let bytes = match download_one(download_client, &task, progress, Some(&expected)).await {
+            Ok(bytes) => bytes,
+            Err(e) => { job.log(e); continue; }
+        };
+        if job.cancelled() { return Err("同步已取消".into()); }
+        let name = task.path.file_name().unwrap().to_string_lossy();
+        value[url_key] = json!(format!("{}releases/{name}", cfg.base));
+        save_json(&cfg.state.join(file), &value)?;
+        job.log(format!("{platform} 更新清单已就绪：{name}"));
+        return Ok(bytes);
+    }
+    Err(format!("{platform} 更新同步失败，未替换清单"))
+}
+
+async fn sync_extensions(
+    cfg: &Config, roots: &[String], json_client: &reqwest::Client, download_client: &reqwest::Client,
+    counter: &Arc<Mutex<Counter>>, job: &SyncJob, seen: &mut std::collections::HashSet<PathBuf>,
+) -> Result<(), String> {
+    job.set(|s| { s.phase = "extensions".into(); s.percent = 30; s.message = "同步 Gen 扩展目录…".into(); });
+    let (api, raw_ext) = fetch_manifest(json_client, roots, "extensions", &["extensions"], job).await
+        .map_err(|e| format!("获取 Gen 扩展目录失败: {e}"))?;
+    save_json(&cfg.extensions.join("catalog_raw.json"), &raw_ext)?;
+    let entries = raw_ext["extensions"].as_array().ok_or("Gen 扩展目录格式无效")?;
+    let mut transformed = Vec::new();
+    let mut ext_tasks: Vec<DownloadTask> = Vec::new();
+    let mut push_task = |url: String, path: PathBuf, limit: usize| {
+        if seen.insert(path.clone()) { ext_tasks.push(DownloadTask { url, path, limit }); }
+    };
+    for raw in entries {
+        let mut out = raw.clone();
+        if let Some(icon) = raw.get("icon").and_then(Value::as_str) {
+            if let (Some(full), Some(name)) = (resolve_url(&api, icon), basename(icon)) {
+                push_task(full, cfg.extensions.join(&name), MAX_IMAGE);
+                out["icon"] = json!(name);
+            }
+        }
+        if let Some(shots) = raw.get("screenshots").and_then(Value::as_array) {
+            let mut fixed = Vec::new();
+            for shot in shots {
+                let mut item = shot.clone();
+                if let Some(url) = shot.get("url").and_then(Value::as_str) {
+                    if let (Some(full), Some(name)) = (resolve_url(&api, url), basename(url)) {
+                        push_task(full, cfg.extensions.join(&name), MAX_IMAGE);
+                        item["file"] = json!(name);
+                        item.as_object_mut().map(|m| m.remove("url"));
+                    }
+                }
+                fixed.push(item);
+            }
+            out["screenshots"] = json!(fixed);
+        }
+        if let Some(apk) = raw.get("apk").and_then(Value::as_object) {
+            if let Some(url) = apk.get("url").and_then(Value::as_str) {
+                if let (Some(full), Some(name)) = (resolve_url(&api, url), basename(url)) {
+                    push_task(full, cfg.releases_dir().join(&name), MAX_APK);
+                    let mut fixed = apk.clone();
+                    fixed.insert("file".into(), json!(name));
+                    fixed.remove("url");
+                    if let Some(cert) = fixed.remove("signingCertificateSha256") {
+                        if out.get("signingCertificateSha256").is_none() { out["signingCertificateSha256"] = cert; }
+                    }
+                    out["apk"] = Value::Object(fixed);
+                }
+            }
+        }
+        if let Some(repo) = raw.get("repository").and_then(Value::as_object) {
+            if let Some(full) = repo.get("fullName").and_then(Value::as_str) {
+                out["repository"] = json!(full);
+            }
+        }
+        out.as_object_mut().map(|m| m.remove("minHostVersion"));
+        transformed.push(out);
+    }
+    download_all(download_client, ext_tasks, "同步扩展资源", 32, 70, counter, job).await;
+    if job.cancelled() { return Err("同步已取消".into()); }
+    save_json(&cfg.extensions.join("catalog.json"), &json!({"extensions": transformed}))?;
+    save_json(&cfg.mirror_dir().join("index.json"), &json!({}))
 }
 
 async fn sync_all(cfg: &Config, settings: &Settings, job: &SyncJob) -> Result<(usize, u64, usize), String> {
-    for dir in [&cfg.media, &cfg.extensions, &cfg.state, &cfg.releases_dir(), &cfg.app_icons_dir().join("files")] {
-        std::fs::create_dir_all(dir).map_err(|e| format!("无法创建目录 {}: {e}", dir.display()))?;
-    }
     let roots = settings.official_roots();
-    let base = settings.public_base_url();
     let download_client = client(&settings.proxy_url, TIMEOUT)?;
     let json_client = client(&settings.proxy_url, JSON_TIMEOUT)?;
     let counter = Arc::new(Mutex::new(Counter::default()));
     job.log(format!("开始从官方 API 同步：{}", roots.join(" / ")));
     let mut seen = std::collections::HashSet::new();
 
-    // 1. Wallpapers (catalog + rotation)
+    job.set(|s| { s.phase = "updates".into(); s.percent = 1; s.message = "同步电视和手机更新…".into(); });
+    let mut current = cfg.clone();
+    current.base = settings.api_base();
+    let done = AtomicUsize::new(0);
+    let progress = Progress { job, phase: "同步更新包", done: &done, total: 2 };
+    let sync_platform = async |platform: &str| {
+        let result = sync_update(&current, &roots, platform, &json_client, &download_client, &progress).await;
+        if let Ok(mut c) = counter.lock() { c.record(result, job); }
+        done.fetch_add(1, Ordering::Relaxed);
+    };
+    tokio::join!(sync_platform("tv"), sync_platform("mobile"));
+    if job.cancelled() { return Err("同步已取消".into()); }
+
+    // Wallpapers (catalog + rotation)
     job.set(|s| { s.phase = "wallpaper".into(); s.percent = 3; s.message = "读取壁纸目录…".into(); });
     let mut wallpaper_urls: Vec<String> = Vec::new();
     for (path, expected, keys) in [
@@ -364,70 +577,12 @@ async fn sync_all(cfg: &Config, settings: &Settings, job: &SyncJob) -> Result<(u
     download_all(&download_client, tasks, "下载壁纸", 5, 30, &counter, job).await;
     if job.cancelled() { return Err("同步已取消".into()); }
 
-    // 2. Gen Extensions catalogue, screenshots, icons and APKs
-    job.set(|s| { s.phase = "extensions".into(); s.percent = 30; s.message = "同步 Gen 扩展目录…".into(); });
-    let (api, raw_ext) = fetch_manifest(&json_client, &roots, "extensions", &["extensions"], job).await
-        .map_err(|e| format!("获取 Gen 扩展目录失败: {e}"))?;
-    save_json(&cfg.extensions.join("catalog_raw.json"), &raw_ext);
-    let entries = raw_ext.get("extensions").and_then(Value::as_array).cloned().unwrap_or_default();
-    let mut transformed = Vec::new();
-    let mut ext_tasks: Vec<DownloadTask> = Vec::new();
-    let mut push_task = |url: String, path: PathBuf, limit: usize| {
-        if seen.insert(path.clone()) { ext_tasks.push(DownloadTask { url, path, limit }); }
-    };
-    for raw in &entries {
-        let mut out = raw.clone();
-        if let Some(icon) = raw.get("icon").and_then(Value::as_str) {
-            if let (Some(full), Some(name)) = (resolve_url(&api, icon), basename(icon)) {
-                push_task(full, cfg.extensions.join(&name), MAX_IMAGE);
-                out["icon"] = json!(name);
-            }
-        }
-        if let Some(shots) = raw.get("screenshots").and_then(Value::as_array) {
-            let mut fixed = Vec::new();
-            for shot in shots {
-                let mut item = shot.clone();
-                if let Some(url) = shot.get("url").and_then(Value::as_str) {
-                    if let (Some(full), Some(name)) = (resolve_url(&api, url), basename(url)) {
-                        push_task(full, cfg.extensions.join(&name), MAX_IMAGE);
-                        item["file"] = json!(name);
-                        item.as_object_mut().map(|m| m.remove("url"));
-                    }
-                }
-                fixed.push(item);
-            }
-            out["screenshots"] = json!(fixed);
-        }
-        if let Some(apk) = raw.get("apk").and_then(Value::as_object) {
-            if let Some(url) = apk.get("url").and_then(Value::as_str) {
-                if let (Some(full), Some(name)) = (resolve_url(&api, url), basename(url)) {
-                    push_task(full, cfg.releases_dir().join(&name), MAX_APK);
-                    let mut fixed = apk.clone();
-                    fixed["file"] = json!(name);
-                    fixed.remove("url");
-                    if let Some(cert) = fixed.remove("signingCertificateSha256") {
-                        if out.get("signingCertificateSha256").is_none() { out["signingCertificateSha256"] = cert; }
-                    }
-                    out["apk"] = Value::Object(fixed);
-                }
-            }
-        }
-        if let Some(repo) = raw.get("repository").and_then(Value::as_object) {
-            if let Some(full) = repo.get("fullName").and_then(Value::as_str) {
-                out["repository"] = json!(full);
-            }
-        }
-        out.as_object_mut().map(|m| m.remove("minHostVersion"));
-        transformed.push(out);
+    if let Err(e) = sync_extensions(cfg, &roots, &json_client, &download_client, &counter, job, &mut seen).await {
+        if let Ok(mut c) = counter.lock() { c.record(Err(e), job); }
     }
-    download_all(&download_client, ext_tasks, "同步扩展资源", 32, 70, &counter, job).await;
-    save_json(&cfg.extensions.join("catalog.json"), &json!({"extensions": transformed}));
-    let mirror = cfg.mirror_dir();
-    std::fs::create_dir_all(&mirror).ok();
-    save_json(&mirror.join("index.json"), &json!({}));
     if job.cancelled() { return Err("同步已取消".into()); }
 
-    // 3. App icon mirror
+    // App icon mirror
     job.set(|s| { s.phase = "app-icons".into(); s.percent = 70; s.message = "同步应用图标目录…".into(); });
     match fetch_manifest(&json_client, &roots, "app-icons", &["icons"], job).await {
         Ok((icon_api, icons)) => {
@@ -451,8 +606,10 @@ async fn sync_all(cfg: &Config, settings: &Settings, job: &SyncJob) -> Result<(u
                     "source": url,
                 }));
             }
-            download_all(&download_client, icon_tasks, "同步应用图标", 72, 88, &counter, job).await;
-            save_json(&cfg.app_icons_dir().join("index.json"), &json!({"source": icon_api, "icons": icon_entries}));
+            download_all(&download_client, icon_tasks, "同步应用图标", 72, 99, &counter, job).await;
+            if let Err(e) = save_json(&cfg.app_icons_dir().join("index.json"), &json!({"source": icon_api, "icons": icon_entries})) {
+                if let Ok(mut c) = counter.lock() { c.record(Err(e), job); }
+            }
         }
         Err(e) => {
             counter.lock().map(|mut c| c.errors += 1).ok();
@@ -461,35 +618,8 @@ async fn sync_all(cfg: &Config, settings: &Settings, job: &SyncJob) -> Result<(u
     }
     if job.cancelled() { return Err("同步已取消".into()); }
 
-    // 4. Update manifests and release APKs
-    job.set(|s| { s.phase = "updates".into(); s.percent = 88; s.message = "同步更新清单…".into(); });
-    let mut update_tasks = Vec::new();
-    for (platform, file, url_key) in [
-        ("tv", "update.json", "url"),
-        ("mobile", "update-mobile.json", "apk_url"),
-    ] {
-        match fetch_manifest(&json_client, &roots, &format!("update?platform={platform}"), &["versionCode"], job).await {
-            Ok((_, mut value)) => {
-                if let Some(url) = value.get(url_key).and_then(Value::as_str).map(|s| s.to_string()) {
-                    if let Some(name) = basename(&url) {
-                        let path = cfg.releases_dir().join(&name);
-                        if seen.insert(path.clone()) {
-                            update_tasks.push(DownloadTask { url, path, limit: MAX_APK });
-                        }
-                        value[url_key] = json!(format!("{}releases/{}", base, name));
-                    }
-                }
-                save_json(&cfg.state.join(file), &value);
-            }
-            Err(e) => {
-                counter.lock().map(|mut c| c.errors += 1).ok();
-                job.log(format!("获取 {platform} 更新清单失败: {e}"));
-            }
-        }
-    }
-    download_all(&download_client, update_tasks, "同步更新包", 90, 99, &counter, job).await;
-    let c = counter.lock().map(|c| (c.files, c.bytes, c.errors)).unwrap_or_default();
-    Ok(c)
+    let c = counter.lock().map_err(|_| "无法读取同步结果")?;
+    Ok((c.files, c.bytes, c.errors))
 }
 
 fn resolve_url(api: &str, raw: &str) -> Option<String> {
@@ -502,6 +632,12 @@ fn resolve_url(api: &str, raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_manifests_use_their_platform_field_names() {
+        assert_eq!(update_manifest_contract("tv"), ("update.json", "url", "versionCode"));
+        assert_eq!(update_manifest_contract("mobile"), ("update-mobile.json", "apk_url", "version_code"));
+    }
 
     fn serve_once(body: &'static str) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -535,3 +671,6 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+mod behavior;

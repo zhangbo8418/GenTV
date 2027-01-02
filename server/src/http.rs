@@ -1,4 +1,3 @@
-use crate::settings::Settings;
 use crate::state::AppState;
 use crate::util::{decode_path, empty, json_bytes, now_sec, response, with_etag};
 use axum::body::Body;
@@ -88,8 +87,8 @@ fn handle(
         }
         "/tv/update" => {
             let platform = query_pairs(query).get("platform").cloned().unwrap_or_else(|| "mobile".into());
-            match crate::update::load(&cfg, &platform, agent) {
-                Some(body) => (body, "application/json; charset=utf-8", "no-cache", false),
+            match crate::update::load(&cfg, &platform, agent, &st.baked) {
+                Some(body) => (body, "application/json; charset=utf-8", "no-cache", true),
                 None => return empty(StatusCode::SERVICE_UNAVAILABLE),
             }
         }
@@ -123,7 +122,19 @@ fn handle(
         }
         _ if path.starts_with("/tv/releases/") => {
             let name = &path["/tv/releases/".len()..];
-            // Update packages follow the same APK download address as the public
+            // Content-addressed, NAS-signed updates must never redirect to an
+            // unverified mirror or fall through to a same-named shared file.
+            if let Some(suffix) = name.strip_prefix(crate::baked::PREFIX) {
+                let Some((key, _)) = suffix.split_once('-') else { return empty(StatusCode::NOT_FOUND); };
+                let Some(kind) = crate::apk::ApkKind::parse(key) else { return empty(StatusCode::NOT_FOUND); };
+                let paths = crate::apk::Paths::from_cfg(&cfg);
+                let Ok(Some((release, file))) = st.baked.open(&paths, kind) else { return empty(StatusCode::NOT_FOUND); };
+                if release.filename() != name { return empty(StatusCode::NOT_FOUND); }
+                return crate::util::stream_open_file(file, "application/vnd.android.package-archive",
+                    "no-store", headers, method, crate::extensions::MAX_APK_BYTES)
+                    .unwrap_or_else(|| empty(StatusCode::NOT_FOUND));
+            }
+            // Other packages follow the same APK download address as the public
             // download page: external base (302) first, then the resource 302, then local.
             if let Some(target) = settings.apk_download_redirect_at(name, now) { return redirect(target); }
             if let Some(target) = settings.external_redirect_at("releases", name, now) { return redirect(target); }

@@ -41,7 +41,7 @@
         server: ['服务器配置', '设置协议、端口、服务器地址与共享资源目录。'],
         sync: ['官方资源同步', '从官方 API 下载壁纸、Gen 扩展、应用图标与更新清单到共享目录。'],
         external: ['外部资源 302', '留空使用共享目录；填写外部地址后资源请求 302 跳转。'],
-        apk: ['APK 生成与签名', '将服务器地址写入官方 APK 模板并重签，供电视安装。'],
+        apk: ['APK 生成与签名', '使用本机签名生成电视端与手机端安装包。'],
         status: ['运行状态', '当前服务监听地址、共享目录与资源统计。']
     };
 
@@ -91,7 +91,7 @@
             $('fingerprint').className = 'badge ' + (fp ? 'ok' : 'err');
             $('signing-hint').textContent = d.signing.has_apksigner
                 ? '使用 apksigner 签名（v1 + v2 + v3）'
-                : '仅 SignApk 签名（v1）';
+                : '缺少 apksigner，无法验证安装包';
 
             var apk = d.apk || {};
             var tv = apk.tv || {}, phone = apk.phone || {};
@@ -151,7 +151,8 @@
                 (d.restart_required ? '；端口或共享目录已变更，请重启套件' : '') +
                 (d.bake && d.bake.running ? '，正在后台更新 APK' : ''));
             updateBake(d.bake, false);
-            scheduleProgress(d.bake && d.bake.running);
+            updateSync(d.sync, false);
+            scheduleProgress($('sync-btn').disabled || (d.bake && d.bake.running));
         }).catch(function (e) { notify(e.message || '保存失败', false); });
     }
 
@@ -162,7 +163,8 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 official_api: $('official_api').value.trim(),
-                official_api_2: $('official_api_2').value.trim()
+                official_api_2: $('official_api_2').value.trim(),
+                proxy_url: $('proxy_url').value.trim()
             })
         }).then(function (r) { return r.json(); }).then(function (d) {
             if (!d.ok) { $('sync-btn').disabled = false; notify(d.error || '同步启动失败', false); return; }
@@ -176,7 +178,10 @@
     function stopSync() {
         api('/api/admin/sync/stop', { method: 'POST' })
             .then(function (r) { return r.json(); }).then(function (d) {
-                if (d.ok) notify('正在停止同步…');
+                if (!d.ok) { notify(d.error || '停止失败', false); return; }
+                updateSync(d.sync, true);
+                scheduleProgress($('sync-btn').disabled || $('bake-btn').disabled);
+                notify('正在停止同步…');
             }).catch(function (e) { notify(e.message || '停止失败', false); });
     }
 
@@ -216,12 +221,13 @@
         api(url).then(function (r) {
             if (r.status === 401 && progressToken) {
                 progressToken = '';
-                load();
+                // Retry through DSM authentication without replacing edited form fields.
                 throw new Error('progress token expired');
             }
             return r.json();
         }).then(function (d) {
-            if (!d.ok) return;
+            if (!d.ok || !d.sync || !d.bake) throw new Error('progress unavailable');
+            setProgressToken(d);
             pollBackoff = 1;
             updateSync(d.sync, true);
             updateBake(d.bake, true);
@@ -229,8 +235,9 @@
         }).catch(function () {
             // A failed poll backs off (2.5s -> 5s -> 10s) instead of hammering.
             stopProgress();
+            if (pollBackoff === 1) notify('进度读取失败，正在重试…', false);
             pollBackoff = Math.min(pollBackoff * 2, 4);
-            progressTimer = setTimeout(pollProgress, POLL_INTERVAL * pollBackoff);
+            if (!document.hidden) progressTimer = setTimeout(pollProgress, POLL_INTERVAL * pollBackoff);
         }).then(function () { progressBusy = false; });
     }
 

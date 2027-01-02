@@ -74,6 +74,13 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             signingConfig signingConfigs.production
         }
+        // An unsigned input for the DSM baker. Formal release signing is unchanged.
+        synology {
+            initWith release
+            debuggable false
+            signingConfig null
+            matchingFallbacks = ['release']
+        }
     }
 
     packagingOptions {
