@@ -96,6 +96,28 @@ class UpdateDownloadTest {
         } finally { server.stop(0) }
     }
 
+    @Test fun jsonCheckFollowsIndexAndKeepsSizeAndOriginRules() {
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/tv/update") { exchange ->
+            exchange.responseHeaders.add("Location", "index.json?revision=1")
+            exchange.sendResponseHeaders(302, -1)
+            exchange.close()
+        }
+        server.createContext("/tv/index.json") { exchange ->
+            exchange.sendResponseHeaders(200, 2)
+            exchange.responseBody.use { it.write("{}".toByteArray()) }
+        }
+        server.start()
+        try {
+            val start = "http://127.0.0.1:${server.address.port}/tv/update"
+            assertEquals("{}", ApiGet.json(start, 2, "GenTV/"))
+            assertNull(ApiGet.json(start, 1, "GenTV/"))
+            val next = ApiGet.target(java.net.URL(start), "https://cdn.example.org/index.json?v=a%2Bb")
+            assertEquals("https://cdn.example.org/index.json?v=a%2Bb", next.toString())
+            assertThrows(IllegalArgumentException::class.java) { ApiGet.target(next, start) }
+        } finally { server.stop(0) }
+    }
+
     @Test fun downloadRejectsEndlessRedirects() {
         val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
         val port = server.address.port

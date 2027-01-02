@@ -406,7 +406,8 @@ final class ShareCodeApkRepository {
      * through the download mirrors, since the final hash decides whatever route supplied the bytes.
      */
     static Apk pinned(String fileName, long size, String sha256, URL url) {
-        return new Apk(fileName, size, sha256, url, Checksum.SHA256, url);
+        // ExtensionCatalog already restricts these to the extension's GitHub repository or the API's releases/.
+        return new Apk(fileName, size, sha256, url, Checksum.SHA256, url, !isPublicGitHubUrl(url));
     }
 
     static void download(Apk apk, File apkFile, Progress progress) throws IOException {
@@ -650,6 +651,26 @@ final class ShareCodeApkRepository {
         }
     }
 
+    private static ResourceResponse openDownload(Apk apk, URL url, long offset, String validator) throws IOException {
+        // A retry starts at the stable catalogue URL to obtain a fresh storage link. GitHub assets and
+        // download mirrors retain their own routing rules, including the no-redirect rule for mirrors.
+        boolean hosted = apk.hostedExtension && url.toString().equals(apk.downloadUrl.toString());
+        PageConnections requests = new PageConnections(value ->
+                hosted && TvCloud.isSelfBase(value) ? TvCloud.open(value) : connect(url));
+        return ResourceResponse.get(requests, url.toString(), hosted, connection -> {
+            checkInterrupted();
+            connection.setUseCaches(false);
+            connection.setConnectTimeout(12_000);
+            if (url.toString().startsWith(PLAYTV_ASSETS)) {
+                connection.setRequestProperty("Accept", "application/octet-stream");
+            }
+            if (offset > 0) {
+                connection.setRequestProperty("Range", "bytes=" + offset + "-");
+                if (validator != null) connection.setRequestProperty("If-Range", validator);
+            }
+        });
+    }
+
     private static void transfer(Apk apk, File file, File etagFile, Progress progress, List<URL> urls)
             throws IOException {
         MessageDigest digest = apk.checksum == null ? null : apk.checksum.start(apk.size);
@@ -682,22 +703,10 @@ final class ShareCodeApkRepository {
             int best = bestRoute(rates);
             meter.start(best >= 0 && best != sourceIndex ? rates[best] : 0);
             logRoute("APK route " + (sourceIndex + 1) + "/" + urls.size() + " from " + offset + ": " + url.getHost());
-            HttpURLConnection connection = null;
-            HttpResponse response = null;
-            try {
-                connection = connect(url);
-                connection.setRequestProperty("Accept-Encoding", "identity");
-                if (url.toString().startsWith(PLAYTV_ASSETS)) {
-                    // Request the binary so GitHub can redirect directly to its release asset host.
-                    connection.setRequestProperty("Accept", "application/octet-stream");
-                }
-                boolean requestRange = offset > 0 && (digest != null || validator != null);
-                if (requestRange) {
-                    connection.setRequestProperty("Range", "bytes=" + offset + "-");
-                    if (validator != null) connection.setRequestProperty("If-Range", validator);
-                }
-                response = new HttpResponse(connection);
-                int status = response.status();
+            boolean requestRange = offset > 0 && (digest != null || validator != null);
+            try (ResourceResponse response = openDownload(apk, url, requestRange ? offset : 0, validator)) {
+                HttpURLConnection connection = response.connection;
+                int status = response.status;
                 long end;
                 boolean append = status == HttpURLConnection.HTTP_PARTIAL && requestRange;
                 String etag = connection.getHeaderField("ETag");
@@ -754,7 +763,7 @@ final class ShareCodeApkRepository {
                 rates[sourceIndex] = Math.max(rates[sourceIndex], meter.rate());
                 best = bestRoute(rates);
                 logRoute("APK route " + url.getHost() + " stopped after " + meter.bytes + " bytes at "
-                        + meter.rate() + " B/s: " + error);
+                        + meter.rate() + " B/s: " + error.getClass().getSimpleName());
                 if (error instanceof SlowRoute) {
                     // A clearly faster route worked earlier in this download: go back to it.
                     sourceIndex = best;
@@ -777,9 +786,6 @@ final class ShareCodeApkRepository {
                     }
                     if (reconnects >= MAX_RECONNECTS || !isReconnectable(error)) throw error;
                 }
-            } finally {
-                if (response != null) response.close();
-                if (connection != null) connection.disconnect();
             }
             progress.reconnecting(++reconnects, MAX_RECONNECTS);
             try {
@@ -1047,6 +1053,7 @@ final class ShareCodeApkRepository {
         final URL downloadUrl;
         private final Checksum checksum;
         private final URL mirrorSource;
+        private final boolean hostedExtension;
 
         Apk(String path, long size, String sha) {
             this(path, size, sha, null);
@@ -1061,6 +1068,12 @@ final class ShareCodeApkRepository {
         }
 
         private Apk(String path, long size, String cacheKey, URL downloadUrl, Checksum checksum, URL mirrorSource) {
+            this(path, size, cacheKey, downloadUrl, checksum, mirrorSource, false);
+        }
+
+        private Apk(String path, long size, String cacheKey, URL downloadUrl, Checksum checksum, URL mirrorSource,
+                    boolean hostedExtension) {
+            this.hostedExtension = hostedExtension;
             this.path = path;
             this.fileName = path.substring(path.lastIndexOf('/') + 1);
             this.size = size;

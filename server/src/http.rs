@@ -114,6 +114,13 @@ fn handle(
         }
         "/tv/app-icons" => (json_bytes(&crate::app_icons::manifest(&cfg)),
             "application/json; charset=utf-8", "public, max-age=3600", false),
+        "/tv/index.json" | "/tv/extension-mirror/index.json" => {
+            let directory = if path == "/tv/index.json" { "" } else { "extension-mirror" };
+            let Some(url) = settings.external_redirect_at(directory, "index.json", now) else {
+                return empty(StatusCode::NOT_FOUND);
+            };
+            return external_redirect(url);
+        }
         _ if path.starts_with("/tv/extensions/") => {
             let name = &path["/tv/extensions/".len()..];
             if let Some(target) = settings.external_redirect_at("extensions", name, now) { return external_redirect(target); }
@@ -216,15 +223,34 @@ pub(crate) fn external_redirect(location: String) -> Response<Body> {
         .redirect(reqwest::redirect::Policy::none())
         .build();
     let Some(client) = client.ok() else { return redirect(fallback); };
-    let Ok(upstream) = client.get(&location).send() else { return redirect(fallback); };
+    let Ok(mut upstream) = client.get(&location).send() else { return redirect(fallback); };
+    // A GenTV API serves app-icons/<hash>.png. A synchronized shared folder stores it one
+    // level deeper. Some file gateways report a missing file as 200 with a JSON error.
+    let mut fallback = fallback;
+    if let Some((base, name)) = location.rsplit_once("/app-icons/") {
+        let content_type = upstream.headers().get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+        if crate::app_icons::valid_file_name(name)
+            && (upstream.status().as_u16() == 404 || (upstream.status().is_success()
+                && (content_type.contains("json") || content_type.starts_with("text/html"))))
+        {
+            let nested = format!("{base}/app-icons/files/{name}");
+            if let Ok(reply) = client.get(&nested).send() {
+                if reply.status().is_success() || reply.status().is_redirection() {
+                    upstream = reply;
+                    fallback = nested;
+                }
+            }
+        }
+    }
     let status = upstream.status();
-    if !(300..400).contains(&status.as_u16()) {
+    if !matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
         return redirect(fallback);
     }
     let Some(raw) = upstream.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()) else {
         return redirect(fallback);
     };
-    let target = resolve_redirect_location(&location, raw).unwrap_or(fallback);
+    let target = resolve_redirect_location(&fallback, raw).unwrap_or(fallback);
     let status = StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::FOUND);
     redirect_with_status(target, status)
 }

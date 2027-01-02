@@ -58,6 +58,8 @@ The aerial screensaver downloads videos directly from sylvan.apple.com (Apple), 
 
 Automatic online wallpaper rotation caches images privately up to 64 MiB. Rotation reads local images; new image response bodies have a 16 MiB budget per 24-hour window, including failed transfers. Manifest checks use ETag at six-hour intervals after success. Download history, failure cooldowns and traffic budgets are stored only on the TV and survive app restarts.
 
+A configured server may redirect public indexes, wallpaper and icon files, extension artwork and APK downloads to a storage provider. The provider receives normal request metadata, including the device’s public IP address. Installer checks still apply.
+
 Opening the online wallpaper chooser requests the configured service's image list. Browsing downloads previews or original images into a separate private temporary cache up to 64 MiB. Applying an image saves a private local copy as a custom wallpaper for offline use. These user-initiated downloads are separate from the automatic rotation budget.
 
 ## Desktop content (source preview)

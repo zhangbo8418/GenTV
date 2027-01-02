@@ -125,7 +125,7 @@ final class AppIconMirror {
                 stored = true;
             } catch (IOException failure) {
                 FAILED.put(name, now);
-                android.util.Log.w("GenTV.AppIcons", "Icon download failed for " + pkg, failure);
+                android.util.Log.w("GenTV.AppIcons", "Icon download failed: " + failure.getClass().getSimpleName());
             }
         }
         return stored;
@@ -133,18 +133,18 @@ final class AppIconMirror {
 
     /** The new package-to-file list, or null when the server answered 304 Not Modified. */
     private static Map<String, String> fetchManifest(SharedPreferences prefs) throws IOException, JSONException {
-        HttpURLConnection c = TvCloud.open(TvCloud.BASE + "app-icons");
-        try (HttpResponse response = new HttpResponse(c)) {
-            String etag = prefs.getString("etag", "");
-            if (!etag.isEmpty()) c.setRequestProperty("If-None-Match", etag);
-            int status = response.status();
+        String etag = prefs.getString("etag", "");
+        try (ResourceResponse response = ResourceResponse.open(new PageConnections(TvCloud::open),
+                TvCloud.BASE + "app-icons", etag, "")) {
+            HttpURLConnection c = response.connection;
+            int status = response.status;
             if (status == 304) return null;
             if (status != 200) throw new IOException("HTTP " + status);
             Map<String, String> parsed = parse(new String(TvCloud.read(response.takeBody(), MAX_MANIFEST), Charset.forName("UTF-8")));
             String received = c.getHeaderField("ETag");
             prefs.edit().putString("etag", received == null ? "" : received).apply();
             return parsed;
-        } finally { c.disconnect(); }
+        }
     }
 
     /** Valid entries of {@code {"icons":[{"package":..., "url":".../app-icons/<sha256>.png"}]}}; others are skipped. */
@@ -156,7 +156,7 @@ final class AppIconMirror {
             JSONObject icon = icons.optJSONObject(i);
             if (icon == null) continue;
             String pkg = icon.optString("package", ""), url = icon.optString("url", "");
-            String name = url.substring(url.lastIndexOf('/') + 1);
+            String name = url.isEmpty() ? icon.optString("file", "") : url.substring(url.lastIndexOf('/') + 1);
             if (PACKAGE.matcher(pkg).matches() && pkg.length() <= 255 && FILE_NAME.matcher(name).matches()
                     && !result.containsKey(pkg)) result.put(pkg, name);
         }
@@ -164,13 +164,11 @@ final class AppIconMirror {
     }
 
     private static byte[] download(String name) throws IOException {
-        // Always the GenTV API itself: the file name, not the listed URL, decides what is fetched.
-        HttpURLConnection c = TvCloud.open(TvCloud.BASE + "app-icons/" + name);
-        try (HttpResponse response = new HttpResponse(c)) {
-            int status = response.status();
-            if (status != 200) throw new IOException("HTTP " + status);
+        // Start at the API using the validated file name. store() verifies the final content hash.
+        try (ResourceResponse response = ResourceResponse.open(TvCloud.BASE + "app-icons/" + name)) {
+            if (response.status != 200) throw new IOException("HTTP " + response.status);
             return TvCloud.read(response.takeBody(), MAX_IMAGE);
-        } finally { c.disconnect(); }
+        }
     }
 
     /** Writes the image only when its bytes hash to its name and decode as a banner-shaped picture. */

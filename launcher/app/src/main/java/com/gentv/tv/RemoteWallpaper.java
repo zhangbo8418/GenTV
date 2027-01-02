@@ -344,7 +344,7 @@ final class RemoteWallpaper {
     }
     private byte[] fetch(String value,int limit,String etag) throws Exception {
         URI uri=checked(value,localTest);
-        for(int hop=0;hop<5;hop++) {
+        for(int hop=0;hop<=ResourceResponse.MAX_REDIRECTS;hop++) {
             if(!active || closed)throw new java.io.InterruptedIOException("Home is hidden");
             HttpURLConnection c=TvHttp.open(uri.toURL());connection=c;
             try (HttpResponse response = new HttpResponse(c)) {
@@ -355,7 +355,10 @@ final class RemoteWallpaper {
                 c.setRequestProperty("Accept",limit==MAX_IMAGE?"image/jpeg,image/png,image/webp":"application/json");
                 int code=response.status();
                 if(code==304 && limit!=MAX_IMAGE && !etag.isEmpty())return null;
-                if(code>=300 && code<400) {uri=checked(uri.resolve(c.getHeaderField("Location")).toString(),localTest);continue;}
+                if(ResourceResponse.redirect(code)) {
+                    uri=TvCloud.resourceTarget(c.getURL(),c.getHeaderField("Location")).toURI();
+                    continue;
+                }
                 if(code!=200 || CompatApi.contentLength(c)>limit)throw new IllegalArgumentException("Wallpaper response refused");
                 receivedEtag=c.getHeaderField("ETag");if(receivedEtag==null)receivedEtag="";
                 try(InputStream in=response.takeBody();ByteArrayOutputStream out=new ByteArrayOutputStream()) {

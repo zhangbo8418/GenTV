@@ -27,8 +27,8 @@ android {
         applicationId = "com.gentv.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 20
-        versionName = "3.7.4"
+        versionCode = 21
+        versionName = "3.7.5"
         fun quoted(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
         fun api(path: String) = if (apiBaseUrl.isEmpty()) "" else apiBaseUrl + path
         buildConfigField("String", "API_BASE_URL", quoted(apiBaseUrl))

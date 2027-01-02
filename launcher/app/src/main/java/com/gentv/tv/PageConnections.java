@@ -17,10 +17,14 @@ final class PageConnections {
     PageConnections(Opener opener) { this.opener = opener; }
 
     HttpURLConnection open(String url) throws IOException {
+        return open(url, opener);
+    }
+
+    HttpURLConnection open(String url, Opener source) throws IOException {
         synchronized (this) {
             if (closed) throw new InterruptedIOException("Page closed");
         }
-        HttpURLConnection connection = opener.open(url);
+        HttpURLConnection connection = source.open(url);
         synchronized (this) {
             if (!closed) {
                 active.add(connection);

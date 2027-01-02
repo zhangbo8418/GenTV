@@ -162,7 +162,7 @@
                             <div>
                                 <input id="external_resource_url"
                                     placeholder="留空 = 使用共享目录，例如 http://192.168.1.20:5246/d/GenTV">
-                                <div class="hint">可填写多个地址（换行、逗号或分号分隔）分摊负载。例如官方 API <code>https://api.gentv.app/tv</code>，或指向共享目录的 Alist 直链 <code>http://192.168.1.20:5246/d/GenTV</code>。请求 <code>/tv/wallpapers/x.mp4</code> 将 302 到 <code>.../wallpapers/x.mp4</code>（extensions / releases / app-icons 同理）。</div>
+                                <div class="hint">可填写多个地址（换行、逗号或分号分隔）分摊负载。例如官方 API <code>https://api.gentv.app/tv</code>，或指向共享目录的 Alist 直链 <code>http://192.168.1.20:5246/d/GenTV</code>。请求 <code>/tv/wallpapers/x.mp4</code> 将 302 到 <code>.../wallpapers/x.mp4</code>（extensions / releases / app-icons 同理）。同步目录下的应用图标兼容 <code>app-icons/files/</code>。索引文件（如 <code>app-icons/index.json</code>）也支持跳转。外站请使用标准 HTTPS 直链，或让 Alist 返回这样的直链。</div>
                             </div>
                         </div>
                         <div class="field">

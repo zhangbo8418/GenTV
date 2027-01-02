@@ -1081,7 +1081,7 @@ public final class HomeContentSettingsActivity extends ActivityTransitions.Page 
                 if (Thread.currentThread().isInterrupted()) {
                     return;
                 }
-                Log.w(TAG, "Extension download failed", error);
+                Log.w(TAG, "Extension download failed: " + error.getClass().getSimpleName());
                 ui.post(page -> page.downloadFailed(dialog, entry));
             }
         });

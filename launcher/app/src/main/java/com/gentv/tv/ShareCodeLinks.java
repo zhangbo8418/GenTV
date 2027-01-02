@@ -194,9 +194,12 @@ final class ShareCodeLinks {
     /** Looks a code up on the server; null when no TV has it. Runs off the main thread. */
     static Link lookup(String code) throws IOException {
         if (!TvCloud.enabled() || !validCode(code)) return null;
-        HttpURLConnection connection = TvCloud.open(TvCloud.BASE + "share-codes/" + code);
-        try (HttpResponse response = new HttpResponse(connection)) {
-            int status = response.status();
+        String endpoint = TvCloud.activeBase(false) + "share-codes/" + code;
+        java.net.URL origin = new java.net.URL(endpoint);
+        try (ResourceResponse response = ResourceResponse.get(new PageConnections(TvCloud::open), endpoint, true, c -> {
+            if (!TvCloud.sameOrigin(origin, c.getURL())) throw new IOException("Unexpected share code redirect");
+        })) {
+            int status = response.status;
             if (status == 404) return null;
             if (status != 200) throw new ServerException("HTTP " + status);
             JSONObject body = new JSONObject(new String(TvCloud.read(response.takeBody(), 8192), UTF_8));
@@ -208,8 +211,6 @@ final class ShareCodeLinks {
             return new Link(code, name, url);
         } catch (JSONException error) {
             throw new ServerException("Unexpected response");
-        } finally {
-            connection.disconnect();
         }
     }
 

@@ -149,24 +149,8 @@ class MainActivity : ComponentActivity() {
     }.getOrNull()
 
     /** A small GET for the update check; null on any error. */
-    private fun httpGet(url: String): String? = runCatching {
-        val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-        try {
-            c.instanceFollowRedirects = false
-            c.connectTimeout = 8_000
-            c.readTimeout = 8_000
-            c.setRequestProperty("Accept", "application/json")
-            c.setRequestProperty("User-Agent", "GenTV/${BuildConfig.VERSION_NAME}")
-            if (c.responseCode != 200) null else c.inputStream.bufferedReader().use { reader ->
-                val buffer = CharArray(64 * 1024 + 1)
-                var count = 0
-                while (count < buffer.size) { val n = reader.read(buffer, count, buffer.size - count); if (n < 0) break; count += n }
-                if (count > 64 * 1024) null else String(buffer, 0, count)
-            }
-        } finally {
-            c.disconnect()
-        }
-    }.getOrNull()
+    private fun httpGet(url: String): String? =
+        com.gentv.mobile.data.ApiGet.json(url, 64 * 1024, "GenTV/${BuildConfig.VERSION_NAME}")
 
     private fun shareLogs() {
         val file = vm.exportLogs(File(cacheDir, "share"), BuildConfig.VERSION_NAME)

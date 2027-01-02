@@ -337,6 +337,50 @@ mod unit {
     }
 
     #[test]
+    fn public_indexes_are_scoped_and_all_resource_directories_can_redirect() {
+        let s = crate::settings::Settings {
+            external_resource_url: "https://storage.example.org/data".into(),
+            ..Default::default()
+        };
+        for dir in ["", "wallpapers", "extensions", "app-icons", "releases", "extension-mirror"] {
+            let suffix = if dir.is_empty() { String::new() } else { format!("{dir}/") };
+            assert_eq!(s.external_redirect_at(dir, "index.json", 0).unwrap(),
+                format!("https://storage.example.org/data/{suffix}index.json"));
+        }
+        for (dir, name) in [("state", "index.json"), ("", "settings.json"), ("app-icons", ".."),
+                            ("extension-mirror", "other.json"), ("releases", "../tampered.apk")] {
+            assert!(s.external_redirect_at(dir, name, 0).is_none());
+        }
+    }
+
+    #[test]
+    fn shared_folder_icon_uses_files_directory_after_gateway_json_error() {
+        use axum::http::{header, StatusCode};
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let name = format!("{}.png", "a".repeat(64));
+        let worker = std::thread::spawn(move || {
+            let mut paths = Vec::new();
+            for response in [
+                "200 OK\r\nContent-Type: application/json; charset=utf-8",
+                "302 Found\r\nLocation: https://cdn.example.org/icon.png?v=a%2Bb",
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut bytes = [0; 1024];
+                let n = stream.read(&mut bytes).unwrap();
+                paths.push(String::from_utf8_lossy(&bytes[..n]).split_whitespace().nth(1).unwrap().to_string());
+                write!(stream, "HTTP/1.1 {response}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            }
+            paths
+        });
+        let response = crate::http::external_redirect(format!("http://{addr}/d/app-icons/{name}"));
+        assert_eq!(response.status(), StatusCode::FOUND);
+        assert_eq!(response.headers()[header::LOCATION], "https://cdn.example.org/icon.png?v=a%2Bb");
+        assert_eq!(worker.join().unwrap(), [format!("/d/app-icons/{name}"), format!("/d/app-icons/files/{name}")]);
+    }
+
+    #[test]
     fn failed_health_check_records_failure_and_returns_error() {
         let cfg = cfg(&temp_dir("health"));
         assert!(crate::ops::health(&cfg).is_err());

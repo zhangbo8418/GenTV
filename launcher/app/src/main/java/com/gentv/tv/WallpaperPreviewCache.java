@@ -90,14 +90,11 @@ final class WallpaperPreviewCache {
         File file = file(context, path);
         File tags = new File(file.getPath() + ".tag");
         boolean saved = file.isFile();
-        HttpURLConnection connection = null;
         try {
-            connection = requests.open(url);
             String[] validators = saved ? readTags(tags) : new String[]{"", ""};
-            if (!validators[0].isEmpty()) connection.setRequestProperty("If-None-Match", validators[0]);
-            else if (!validators[1].isEmpty()) connection.setRequestProperty("If-Modified-Since", validators[1]);
-            try (HttpResponse response = new HttpResponse(connection)) {
-                int status = response.status();
+            try (ResourceResponse response = ResourceResponse.open(requests, url, validators[0], validators[1])) {
+                HttpURLConnection connection = response.connection;
+                int status = response.status;
                 if (status == HttpURLConnection.HTTP_NOT_MODIFIED && saved) {
                     file.setLastModified(System.currentTimeMillis());
                     return null;
@@ -117,8 +114,6 @@ final class WallpaperPreviewCache {
             }
         } catch (IOException | RuntimeException | OutOfMemoryError failure) {
             return null;
-        } finally {
-            requests.release(connection);
         }
     }
 

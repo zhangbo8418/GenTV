@@ -167,6 +167,18 @@ jobs:
             --ui-dir out/${{ matrix.arch }}/ui --jre-dir out/${{ matrix.arch }}/jre \
             --arch ${{ matrix.arch }} --out out/GenTVServer-3.7.39-synology-${{ matrix.arch }}.spk
           cp out/${{ matrix.arch }}/gentv-server out/gentv-server-${{ matrix.arch }}
+      - name: Check SPK payload against the tested server and both client templates
+        run: |
+          set -euo pipefail
+          spk=out/GenTVServer-3.7.39-synology-${{ matrix.arch }}.spk
+          tar -xf "$spk" -C out INFO package.tgz
+          digest=$(sed -n 's/^checksum="\([0-9a-f]*\)"$/\1/p' out/INFO)
+          echo "$digest  out/package.tgz" | md5sum -c -
+          tar -xzf out/package.tgz -C out ./client/gentv-tv.apk ./client/gentv-phone.apk ./bin/gentv-server
+          cmp out/bin/gentv-server out/gentv-server-${{ matrix.arch }}
+          cmp out/client/gentv-tv.apk server/pkg/client/gentv-tv.apk
+          cmp out/client/gentv-phone.apk server/pkg/client/gentv-phone.apk
+          sha256sum "$spk"
       - uses: actions/upload-artifact@v4
         with:
           name: gentv-server-${{ matrix.arch }}

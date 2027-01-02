@@ -2,9 +2,7 @@ package com.gentv.mobile.data
 
 import com.gentv.mobile.BuildConfig
 import java.io.InputStream
-import java.net.HttpURLConnection
 import java.net.URI
-import java.net.URL
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -46,15 +44,8 @@ object FixedApi {
 
     /** Verify a candidate is genuinely this GenTV Server API, not an arbitrary 200 page. */
     internal fun verify(candidate: String, candidates: List<String> = bases): Boolean {
-        val connection = URL(candidate).openConnection() as HttpURLConnection
         return try {
-            connection.connectTimeout = 5000
-            connection.readTimeout = 8000
-            connection.instanceFollowRedirects = false
-            connection.setRequestProperty("User-Agent", "GenTV/")
-            if (connection.responseCode != 200) return false
-            val body = connection.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
-            if (body.length > 4096) return false
+            val body = ApiGet.json(candidate, 4096, "GenTV/", 5000) ?: return false
             val o = Json.parseToJsonElement(body).jsonObject
             if (o["service"]?.jsonPrimitive?.contentOrNull != "gentv-server"
                 || o["status"]?.jsonPrimitive?.contentOrNull != "ok") return false
@@ -68,8 +59,6 @@ object FixedApi {
             candidates.any { URI(it).host.equals(host, ignoreCase = true) }
         } catch (e: Exception) {
             false
-        } finally {
-            connection.disconnect()
         }
     }
 

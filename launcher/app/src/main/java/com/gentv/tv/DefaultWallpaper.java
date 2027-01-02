@@ -11,8 +11,6 @@ import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.net.HttpURLConnection;
-
 /**
  * A fresh install starts on the online gallery's first kitten video. Home asks for it once the API is
  * configured; it downloads in the background like a gallery pick and becomes the wallpaper when done.
@@ -49,13 +47,10 @@ final class DefaultWallpaper {
                 String path = catalogPath();
                 local = pin.cached(app, ITEM_ID, path);
                 if (local == null) {
-                    HttpURLConnection connection = TvCloud.open(WallpaperGalleryActivity.assetUrl(path));
-                    try (HttpResponse response = new HttpResponse(connection)) {
-                        int status = response.status();
+                    try (ResourceResponse response = ResourceResponse.open(WallpaperGalleryActivity.assetUrl(path))) {
+                        int status = response.status;
                         if (status != 200) throw new java.io.IOException("HTTP " + status);
                         local = WallpaperDownloads.importOnline(app, response.takeBody(), true, ITEM_ID, path, pin);
-                    } finally {
-                        connection.disconnect();
                     }
                 }
             } catch (Exception error) {

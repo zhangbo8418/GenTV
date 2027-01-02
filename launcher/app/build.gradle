@@ -36,8 +36,8 @@ android {
         minSdk 17
         multiDexEnabled true
         targetSdk 34
-        versionCode 61
-        versionName '3.7.39'
+        versionCode 62
+        versionName '3.7.40'
         ndk {
             abiFilters 'armeabi-v7a', 'arm64-v8a'
         }

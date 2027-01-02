@@ -9,7 +9,6 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.IOException;
 import java.io.FileOutputStream;
-import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.Charset;
 import java.security.MessageDigest;
@@ -23,7 +22,7 @@ final class OnlineWallpaperGallery {
     private final File directory;
     private final String base;
     volatile boolean closed;
-    private volatile HttpURLConnection connection;
+    private final PageConnections requests = new PageConnections(TvCloud::open);
 
     static final class Entry {
         final String url, thumbnail, title;
@@ -88,19 +87,15 @@ final class OnlineWallpaperGallery {
     private byte[] fetch(String url, int limit, boolean manifest) throws Exception {
         if (closed) throw new IOException("Gallery closed");
         if (!manifest && !allowed(url, base)) throw new IOException("Unexpected wallpaper URL");
-        HttpURLConnection c = TvCloud.open(url);
-        c.setRequestProperty("Accept-Encoding", "identity");
-        connection = c;
-        try (HttpResponse response = new HttpResponse(c)) {
-            int status = response.status();
-            if (status != 200) throw new IOException("Wallpaper HTTP " + status);
-            if (CompatApi.contentLength(c) > limit) throw new IOException("Wallpaper too large");
+        try (ResourceResponse response = manifest ? ResourceResponse.json(requests, url) : ResourceResponse.open(requests, url)) {
+            if (response.status != 200) throw new IOException("Wallpaper HTTP " + response.status);
+            long expected = CompatApi.contentLength(response.connection);
+            if (expected > limit) throw new IOException("Wallpaper too large");
             byte[] data = TvCloud.read(response.takeBody(), limit);
-            long expected = CompatApi.contentLength(c);
             if (expected >= 0 && expected != data.length) throw new IOException("Incomplete wallpaper");
             if (closed) throw new IOException("Gallery closed");
             return data;
-        } finally { connection = null; c.disconnect(); }
+        }
     }
 
     private File image(String url) throws Exception {
@@ -153,7 +148,7 @@ final class OnlineWallpaperGallery {
         return id;
     }
 
-    void close() { closed = true; ConnectionAbort.abort(connection); }
+    void close() { closed = true; requests.close(); }
 
     private static void write(AtomicFile target, byte[] bytes) throws IOException {
         FileOutputStream stream = target.startWrite();

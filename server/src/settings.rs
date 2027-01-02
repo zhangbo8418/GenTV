@@ -209,7 +209,9 @@ impl Settings {
     pub fn external_redirect_at(&self, subdir: &str, name: &str, now_sec: i64) -> Option<String> {
         let subdir = subdir.trim_matches('/');
         let allowed = ["wallpapers", "extensions", "releases", "app-icons"];
-        if !crate::util::path_safe_name(name) || !allowed.contains(&subdir) { return None; }
+        let index = name == "index.json" && matches!(subdir, "" | "extension-mirror");
+        if !crate::util::path_safe_name(name) || (!index && !allowed.contains(&subdir))
+            || matches!(name, "." | "..") || name.contains(['?', '#', '%']) { return None; }
         let roots = self.external_roots();
         let root = Self::sticky_root(&roots, &format!("{subdir}/{name}"),
             now_sec, self.sticky_window_sec())?;

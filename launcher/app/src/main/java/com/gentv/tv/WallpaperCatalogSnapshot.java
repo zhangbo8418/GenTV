@@ -3,7 +3,6 @@ package com.gentv.tv;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.IOException;
-import java.net.HttpURLConnection;
 import java.nio.charset.Charset;
 import java.util.HashSet;
 import java.util.Set;
@@ -15,12 +14,10 @@ final class WallpaperCatalogSnapshot {
     private WallpaperCatalogSnapshot() { }
 
     static JSONObject fetch(PageConnections requests) throws Exception {
-        HttpURLConnection connection = requests.open(TvCloud.BASE + "wallpaper?view=catalog");
-        try (HttpResponse response = new HttpResponse(connection)) {
-            int status = response.status();
-            if (status != 200) throw new IOException("HTTP " + status);
+        try (ResourceResponse response = ResourceResponse.json(requests, TvCloud.BASE + "wallpaper?view=catalog")) {
+            if (response.status != 200) throw new IOException("HTTP " + response.status);
             return new JSONObject(new String(TvCloud.read(response.takeBody(), 65536), Charset.forName("UTF-8")));
-        } finally { requests.release(connection); }
+        }
     }
 
     static Set<String> fetchIds() throws Exception {

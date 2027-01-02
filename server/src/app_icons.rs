@@ -16,6 +16,8 @@ const USER_AGENT: &str = "GenTV-AppIcons/1.0";
 static PACKAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+$").unwrap());
 static FILE_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9a-f]{64}\.(?:png|jpg|webp)$").unwrap());
 
+pub(crate) fn valid_file_name(name: &str) -> bool { FILE_NAME.is_match(name) }
+
 fn files_dir(cfg: &Config) -> PathBuf { cfg.app_icons_dir().join("files") }
 fn index_path(cfg: &Config) -> PathBuf { cfg.app_icons_dir().join("index.json") }
 

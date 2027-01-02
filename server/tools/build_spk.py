@@ -35,7 +35,7 @@ ARCHES = {
     'x86_64': 'apollolake avoton braswell broadwell broadwellnk broadwellnkv2 broadwellntbap bromolow cedarview denverton dockerx64 epyc7002 epyc7003 geminilake grantley icelaked kvmx64 purley r1000 v1000 v1000nk r1000nk x86 x86_64',
     'aarch64': 'aarch64 armada37xx armv8 rtd1296 rtd1619b',
 }
-VERSION = '3.7.39-4'
+VERSION = '3.7.39-5'
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = ROOT / 'synology'
 # Keep the iframe stylesheet out of the DSM desktop's ui/style.css entry point.

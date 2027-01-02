@@ -10,7 +10,6 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.net.HttpURLConnection;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -307,7 +306,7 @@ final class WallpaperShuffle {
         prefetching = true;
         PREFETCH.execute(() -> {
             try { prefetchNow(app); }
-            catch (Exception | OutOfMemoryError failure) { Log.w(TAG, "Prefetch failed", failure); }
+            catch (Exception | OutOfMemoryError failure) { Log.w(TAG, "Prefetch failed: " + failure.getClass().getSimpleName()); }
             finally { prefetching = false; }
         });
     }
@@ -315,17 +314,14 @@ final class WallpaperShuffle {
     private static void prefetchNow(Context context) throws Exception {
         Item target = nextToDownload(context);
         if (target == null) return;
-        HttpURLConnection connection = TvCloud.open(WallpaperGalleryActivity.assetUrl(target.path));
-        try (HttpResponse response = new HttpResponse(connection);
+        try (ResourceResponse response = ResourceResponse.open(WallpaperGalleryActivity.assetUrl(target.path));
              WallpaperVideoCache.Pin pin = new WallpaperVideoCache.Pin()) {
-            int status = response.status();
+            int status = response.status;
             if (status != 200) throw new java.io.IOException("Wallpaper HTTP " + status);
             String localId = WallpaperDownloads.importOnline(context, response.takeBody(), target.video(),
                     target.id, target.path, pin);
             trimAfterPrefetch(context, localId);
             Log.i(TAG, "Ready: " + target.id);
-        } finally {
-            connection.disconnect();
         }
     }
 

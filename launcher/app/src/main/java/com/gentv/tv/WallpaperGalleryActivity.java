@@ -48,7 +48,6 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.Charset;
 import android.util.AtomicFile;
-import java.net.HttpURLConnection;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -1890,7 +1889,9 @@ public final class WallpaperGalleryActivity extends ActivityTransitions.Page {
                     selection = downloadOnlineWallpaper(targetId, path, targetIsVideo, request);
                 }
             } catch (Exception error) {
-                android.util.Log.w("GenTV.Wallpaper", "Wallpaper download/import failed", error);
+                android.util.Log.w("GenTV.Wallpaper", "Wallpaper download/import failed: "
+                        + (error instanceof HttpStatusException ? "HTTP " + ((HttpStatusException) error).status
+                        : error.getClass().getSimpleName()));
                 if (error instanceof java.net.UnknownHostException)
                     failureMessage = copy("无法解析壁纸服务地址，请检查网络后重试", "Cannot resolve wallpaper service. Check your network and retry.");
                 else if (error instanceof java.net.SocketTimeoutException)
@@ -1962,13 +1963,10 @@ public final class WallpaperGalleryActivity extends ActivityTransitions.Page {
         IOException lastError = null;
         for (int attempt = 0; attempt < 2; attempt++) {
             if (pageClosed || Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException("Page closed");
-            HttpURLConnection connection = previewRequests.open(assetUrl(path));
-            connection.setReadTimeout(30000);
-            connection.setRequestProperty("Accept-Encoding", "identity");
-            try (HttpResponse response = new HttpResponse(connection)) {
-                int status = response.status();
+            try (ResourceResponse response = ResourceResponse.open(previewRequests, assetUrl(path))) {
+                int status = response.status;
                 if (status != 200) throw new HttpStatusException(status, "Wallpaper HTTP " + status);
-                long size = CompatApi.contentLength(connection);
+                long size = CompatApi.contentLength(response.connection);
                 java.io.InputStream counted = new java.io.FilterInputStream(response.takeBody()) {
                     private long read;
                     private int reported = -1;
@@ -2014,8 +2012,6 @@ public final class WallpaperGalleryActivity extends ActivityTransitions.Page {
                     continue;
                 }
                 throw error;
-            } finally {
-                previewRequests.release(connection);
             }
         }
         throw lastError;

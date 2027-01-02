@@ -97,13 +97,13 @@ final class TvCloud {
     static boolean verifyBase(String base) { return verifyBase(base, BASES); }
     static boolean verifyBase(String base, List<String> candidates) {
         if (base == null || base.isEmpty()) return false;
-        HttpURLConnection c = null;
+        PageConnections probes = new PageConnections(value -> configured(new URL(value)));
         try {
-            c = TvHttp.open(new URL(base));
-            c.setConnectTimeout(5000); c.setReadTimeout(8000); c.setInstanceFollowRedirects(false);
-            c.setRequestProperty("User-Agent", "GenTV/" + BuildConfig.VERSION_NAME);
-            try (HttpResponse response = new HttpResponse(c)) {
-                if (response.status() != 200) return false;
+            try (ResourceResponse response = ResourceResponse.get(probes, base, true, c -> {
+                c.setConnectTimeout(5000);
+                c.setReadTimeout(8000);
+            })) {
+                if (response.status != 200) return false;
                 JSONObject o = new JSONObject(new String(read(response.takeBody(), 4096),
                         java.nio.charset.Charset.forName("UTF-8")));
                 if (!"gentv-server".equals(o.optString("service")) || !"ok".equals(o.optString("status"))) return false;
@@ -126,8 +126,6 @@ final class TvCloud {
             }
         } catch (Exception invalid) {
             return false;
-        } finally {
-            if (c != null) c.disconnect();
         }
     }
 
@@ -167,28 +165,74 @@ final class TvCloud {
         if (!enabled()) throw new IOException("Unexpected API address");
         String target = rewriteToActive(url, activeBase(false));
         if (target == null) throw new IOException("Unexpected API address");
-        HttpURLConnection c = TvHttp.open(new URL(target));
+        return configured(new URL(target));
+    }
+
+    private static HttpURLConnection configured(URL target) throws IOException {
+        HttpURLConnection c = TvHttp.open(target);
         c.setConnectTimeout(8000); c.setReadTimeout(15000); c.setInstanceFollowRedirects(false);
         c.setRequestProperty("User-Agent", "GenTV/" + BuildConfig.VERSION_NAME);
         return c;
     }
+
+    /** Only for a Location returned by an already validated resource GET. Never rewrite a signed CDN URL. */
+    static HttpURLConnection openResourceRedirect(URL from, String location) throws IOException {
+        return configured(resourceTarget(from, location));
+    }
+
+    static URL resourceTarget(URL from, String location) throws IOException {
+        if (location == null || location.trim().isEmpty()) throw new IOException("Missing resource redirect");
+        try {
+            URI source = from.toURI();
+            // URI.resolve("?…") on older runtimes drops the filename. Keep the original encoded path.
+            String value = location.trim();
+            URI target = source.resolve(value.startsWith("?") ? source.getRawPath() + value : value);
+            if (!("https".equalsIgnoreCase(target.getScheme()) || "http".equalsIgnoreCase(target.getScheme()))
+                    || target.getHost() == null || target.getRawUserInfo() != null || target.getRawFragment() != null)
+                throw new IOException("Invalid resource redirect");
+            URL url = target.toURL();
+            if (!sameOrigin(from, url) && !("https".equalsIgnoreCase(url.getProtocol()) && effectivePort(url) == 443))
+                throw new IOException("Unexpected resource redirect");
+            return url;
+        } catch (java.net.URISyntaxException | IllegalArgumentException | java.net.MalformedURLException bad) {
+            // A Location can include signed query parameters. Keep it out of logs.
+            throw new IOException("Invalid resource redirect");
+        }
+    }
+
+    static boolean sameOrigin(URL from, URL url) {
+        return from.getProtocol().equalsIgnoreCase(url.getProtocol())
+                && from.getHost().equalsIgnoreCase(url.getHost()) && effectivePort(from) == effectivePort(url);
+    }
+
+    private static int effectivePort(URL url) {
+        return url.getPort() == -1 ? url.getDefaultPort() : url.getPort();
+    }
+
     static JSONObject json(String path) throws Exception {
         String active = activeBase(false);
         String base = active.isEmpty() ? BASE : active;
         try {
-            return readJson(open(base + path), null, "HTTP ");
+            return apiJson(base + path);
         } catch (Exception failure) {
             // With two public addresses, a request failure may mean the current
             // domain just died: force re-probe and retry once on the backup.
             if (BASES.size() > 1) {
                 String next = activeBase(true);
                 if (!next.isEmpty() && !next.equals(base)) {
-                    return readJson(open(next + path), null, "HTTP ");
+                    return apiJson(next + path);
                 }
             }
             throw failure;
         }
     }
+    private static JSONObject apiJson(String url) throws Exception {
+        try (ResourceResponse response = ResourceResponse.json(new PageConnections(TvCloud::open), url)) {
+            if (response.status != 200) throw new HttpStatusException(response.status, "HTTP " + response.status);
+            return new JSONObject(new String(read(response.takeBody(), 65536), java.nio.charset.Charset.forName("UTF-8")));
+        }
+    }
+
     private static JSONObject readJson(HttpURLConnection connection, UpdateCheck check, String errorPrefix) throws Exception {
         try (HttpResponse response = new HttpResponse(connection)) {
             if (check != null) check.attach(connection);
@@ -259,11 +303,7 @@ final class TvCloud {
         URL parsed = new URL(url);
         if (!"https".equalsIgnoreCase(parsed.getProtocol()) || parsed.getUserInfo() != null
                 || (parsed.getPort() != -1 && parsed.getPort() != 443)) throw new IOException("Invalid update host");
-        HttpURLConnection connection = TvHttp.open(parsed);
-        connection.setConnectTimeout(8000); connection.setReadTimeout(15000);
-        connection.setInstanceFollowRedirects(false);
-        connection.setRequestProperty("User-Agent", "GenTV/" + BuildConfig.VERSION_NAME);
-        return connection;
+        return configured(parsed);
     }
     static boolean allowedUpdateUrl(String url) {
         for (String b : BASES) {
@@ -292,37 +332,27 @@ final class TvCloud {
      * them by hand; a redirect may leave the server only over plain HTTPS.
      */
     private static HttpURLConnection followSelfHostedRelease(String url) throws IOException {
-        String current = url;
-        for (int hop = 0; hop < 5; hop++) {
-            HttpURLConnection connection = isSelfBase(current) ? open(current) : external(current);
-            connection.setInstanceFollowRedirects(false);
-            connection.setReadTimeout(DOWNLOAD_READ_TIMEOUT_MS);
+        HttpURLConnection connection = open(url);
+        for (int hop = 0; ; hop++) {
             boolean handedOff = false;
+            URL from = connection.getURL();
+            String location;
             try {
+                connection.setReadTimeout(DOWNLOAD_READ_TIMEOUT_MS);
                 int status = connection.getResponseCode();
                 if (status == 200) { handedOff = true; return connection; }
+                location = connection.getHeaderField("Location");
                 HttpResponse.discard(connection, status);
-                String location = connection.getHeaderField("Location");
-                if ((status != 301 && status != 302 && status != 303 && status != 307 && status != 308)
-                        || location == null) throw new HttpStatusException(status, "Update download HTTP " + status);
-                URI next;
-                try { next = URI.create(current).resolve(location); } catch (Exception bad) { throw new IOException("Invalid redirect", bad); }
-                if (next.getUserInfo() != null || next.getHost() == null
-                        || !("https".equalsIgnoreCase(next.getScheme()) || "http".equalsIgnoreCase(next.getScheme())))
-                    throw new IOException("Unexpected update redirect");
-                String target = next.toString();
-                if (!isSelfBase(target)) {
-                    if (!"https".equalsIgnoreCase(next.getScheme())
-                            || (next.getPort() != -1 && next.getPort() != 443))
-                        throw new IOException("Unexpected update redirect");
-                }
-                current = target;
+                if (!ResourceResponse.redirect(status) || location == null)
+                    throw new HttpStatusException(status, "Update download HTTP " + status);
+                if (hop == ResourceResponse.MAX_REDIRECTS) throw new IOException("Too many update redirects");
             } finally {
                 if (!handedOff) connection.disconnect();
             }
+            connection = openResourceRedirect(from, location);
         }
-        throw new IOException("Too many update redirects");
     }
+
     private static HttpURLConnection followGithubRelease(String url) throws IOException {
         for (int hop = 0; hop < 4; hop++) {
             URI uri;
